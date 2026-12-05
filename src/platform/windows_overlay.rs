@@ -36,10 +36,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::calendar::{self, CalendarCommand};
+use crate::calendar::CalendarCommand;
 use crate::config::Config;
 use crate::ipc::DaemonSnapshot;
-use crate::lyrics;
 use crate::platform::{self};
 use crate::sysmon::{self, SystemMetrics};
 use crate::tray::TrayController;
@@ -508,26 +507,27 @@ pub fn try_run_layered_direct(
     tray: Option<TrayController>,
     demo_mode: bool,
 ) -> Result<(), String> {
+    // Lite build: features that are switched off for good.
+    let mut config = config;
+    config.show_lyrics = false;
+    config.show_calendar = false;
+    config.show_todo = false;
+    config.show_game_guide = false;
+    config.show_idle_mascot = false;
     let wake_hwnd = Arc::new(AtomicIsize::new(0));
     let wake_ref = wake_hwnd.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || post_wake_to_hwnd(&wake_ref));
 
     let (event_tx, event_rx) = mpsc::channel();
-    let (lyrics_req_tx, lyrics_req_rx) = mpsc::channel();
-    let (media_cmd_tx, media_cmd_rx) = mpsc::channel();
-    let (calendar_cmd_tx, calendar_cmd_rx) = mpsc::channel();
+    // Lite build: the music/lyrics and calendar workers are not started. The receiving
+    // ends are dropped on purpose, so any send from the UI just fails silently.
+    let (lyrics_req_tx, _) = mpsc::channel();
+    let (media_cmd_tx, _) = mpsc::channel();
+    let (calendar_cmd_tx, _) = mpsc::channel();
     let (sysmon_cmd_tx, sysmon_cmd_rx) = mpsc::channel();
 
     platform::spawn_listener(event_tx.clone(), wake.clone());
-    platform::spawn_media_listener(event_tx.clone(), media_cmd_rx, wake.clone());
     platform::spawn_fullscreen_watcher(event_tx.clone(), wake.clone());
-    lyrics::spawn_lyrics_worker(lyrics_req_rx, event_tx.clone(), wake.clone());
-    calendar::spawn_calendar_worker(
-        config.google_calendar_ics_url.clone(),
-        calendar_cmd_rx,
-        event_tx.clone(),
-        wake.clone(),
-    );
     sysmon::spawn_sysmon_worker(
         sysmon_cmd_rx,
         config.taskbar_monitor_enabled
