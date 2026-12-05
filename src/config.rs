@@ -1067,12 +1067,23 @@ impl Config {
 
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
-            return Self::default();
+            return Self::default().lite();
         };
         let Ok(raw) = fs::read_to_string(path) else {
-            return Self::default();
+            return Self::default().lite();
         };
         Self::from_toml_str(&raw)
+    }
+
+    /// Lite build: features that are switched off for good, whatever the config file says.
+    fn lite(mut self) -> Self {
+        self.show_lyrics = false;
+        self.show_calendar = false;
+        self.show_todo = false;
+        self.show_game_guide = false;
+        self.show_idle_mascot = false;
+        self.show_discord_tab = false;
+        self
     }
 
     pub fn from_toml_str(raw: &str) -> Self {
@@ -1111,7 +1122,7 @@ impl Config {
             .battery_critical_pct
             .clamp(3, 30)
             .min(cfg.battery_warn_pct);
-        cfg
+        cfg.lite()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
