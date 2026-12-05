@@ -2447,7 +2447,7 @@ impl IslandApp {
         };
 
         self.state.set_peeking(raw_hovered);
-        let mut hover_dwell_until: Option<Instant> = None;
+        let hover_dwell_until: Option<Instant> = None;
         let hovered = if self.guide_browser.is_some() {
             // The attached browser tab lives outside the Island window, so hovering it would
             // otherwise collapse the card behind the page. Keep the card expanded until the
@@ -2461,18 +2461,12 @@ impl IslandApp {
                 false
             }
         } else if raw_hovered {
-            if self.config.hover_delay_ms == 0 {
+            // Click-to-expand: hovering alone no longer opens the island, a click does.
+            if ctx.input(|i| i.pointer.primary_pressed()) {
                 true
             } else {
-                let since = *self.hover_dwell_since.get_or_insert(now);
-                let ready_at = since + Duration::from_millis(self.config.hover_delay_ms);
-                if now >= ready_at {
-                    true
-                } else {
-                    self.state.hold_collapse_during_hover(now);
-                    hover_dwell_until = Some(ready_at);
-                    false
-                }
+                self.hover_dwell_since = None;
+                false
             }
         } else {
             self.hover_dwell_since = None;
