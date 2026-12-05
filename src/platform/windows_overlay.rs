@@ -514,6 +514,7 @@ pub fn try_run_layered_direct(
     config.show_todo = false;
     config.show_game_guide = false;
     config.show_idle_mascot = false;
+    config.show_discord_tab = false;
     let wake_hwnd = Arc::new(AtomicIsize::new(0));
     let wake_ref = wake_hwnd.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || post_wake_to_hwnd(&wake_ref));
