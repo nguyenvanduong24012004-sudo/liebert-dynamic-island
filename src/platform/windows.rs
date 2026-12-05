@@ -365,11 +365,12 @@ pub fn spawn_media_listener(
         .name("win-smtc-media".to_owned())
         .spawn(move || {
             init_com_mta();
-            let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            // On lite/debloated Windows builds this can fail. Keep going with the
+            // window-title fallback instead of giving up.
+            let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                 .and_then(|op| op.join())
-            else {
-                return;
-            };
+                .ok();
+            let mut title_fallback = TitleFallback::default();
 
             #[derive(PartialEq, Eq)]
             struct MediaSnapshot {
@@ -387,7 +388,12 @@ pub fn spawn_media_listener(
             let mut last_snapshot: Option<MediaSnapshot> = None;
             let mut cached_art: CachedAlbumArt = None;
             loop {
-                let current = read_smtc_track(&manager, &mut cached_art);
+                let mut current = manager
+                    .as_ref()
+                    .and_then(|m| read_smtc_track(m, &mut cached_art));
+                if current.is_none() {
+                    current = title_fallback.poll();
+                }
                 let snapshot =
                     current
                         .as_ref()
@@ -410,7 +416,8 @@ pub fn spawn_media_listener(
 
                 match cmd_rx.recv_timeout(Duration::from_millis(600)) {
                     Ok(cmd) => {
-                        if let Ok(session) = manager.GetCurrentSession() {
+                        let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+                        if let Some(session) = session {
                             match cmd {
                                 MediaCommand::TogglePlayPause => {
                                     let _ = session.TryTogglePlayPauseAsync();
@@ -437,6 +444,8 @@ pub fn spawn_media_listener(
                                     let _ = session.TryChangePlaybackPositionAsync(ticks);
                                 }
                             }
+                        } else {
+                            press_fallback_media_key(cmd);
                         }
                         last_snapshot = None;
                     }
@@ -1167,5 +1176,138 @@ mod tests {
             classify_fullscreen_rects(rect(100, 100, 900, 700), mon, work_taskbar, true),
             (false, false)
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window-title fallback for Windows builds without media-session support
+// (lite / debloated builds). Reads "Song - YouTube Music" style titles from the
+// visible windows and sends global media keys for the buttons.
+// Limits: only the ACTIVE tab of a browser window shows in its title, there is no
+// album art or real play/pause state, and the position is estimated from when the
+// title first appeared.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct TitleFallback {
+    last: Option<(String, String)>,
+    started: Option<Instant>,
+}
+
+impl TitleFallback {
+    fn poll(&mut self) -> Option<(MediaTrack, u64, i64)> {
+        let Some((artist, title)) = find_title_track() else {
+            self.last = None;
+            self.started = None;
+            return None;
+        };
+        let key = (artist.clone(), title.clone());
+        if self.last.as_ref() != Some(&key) {
+            self.last = Some(key);
+            self.started = Some(Instant::now());
+        }
+        let position_ms = self
+            .started
+            .map(|s| s.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        Some((
+            MediaTrack {
+                title,
+                artist,
+                is_playing: true,
+                position_ms,
+                duration_ms: 0,
+                shuffle: false,
+                repeat: RepeatMode::Off,
+                album_art: None,
+                updated_at: Instant::now(),
+            },
+            0,
+            0,
+        ))
+    }
+}
+
+fn collect_window_titles() -> Vec<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextLengthW};
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(lparam.0 as *mut Vec<String>) };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        let len = unsafe { GetWindowTextLengthW(hwnd) };
+        if len <= 0 || len > 512 {
+            return BOOL(1);
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if copied > 0 {
+            out.push(String::from_utf16_lossy(&buf[..copied as usize]));
+        }
+        BOOL(1)
+    }
+
+    let mut titles: Vec<String> = Vec::new();
+    let _ = unsafe {
+        EnumWindows(
+            Some(visit),
+            LPARAM(&mut titles as *mut Vec<String> as isize),
+        )
+    };
+    titles
+}
+
+fn find_title_track() -> Option<(String, String)> {
+    collect_window_titles()
+        .iter()
+        .find_map(|t| parse_title_track(t))
+}
+
+/// Turns a window title like "(3) Artist - Song - YouTube Music - Google Chrome"
+/// into (artist, title). The artist is empty when the title has no "Artist - Song" shape.
+fn parse_title_track(window_title: &str) -> Option<(String, String)> {
+    let mut t = window_title.trim();
+    // Strip an unread-count prefix such as "(3) ".
+    if t.starts_with('(')
+        && let Some(end) = t.find(") ")
+        && t[1..end].chars().all(|c| c.is_ascii_digit())
+    {
+        t = t[end + 2..].trim();
+    }
+    let song_part = if let Some(i) = t.find(" - YouTube Music") {
+        &t[..i]
+    } else if let Some(i) = t.find(" - YouTube") {
+        &t[..i]
+    } else {
+        return None;
+    };
+    let song_part = song_part.trim();
+    if song_part.is_empty() {
+        return None;
+    }
+    match song_part.split_once(" - ") {
+        Some((artist, title)) if !artist.trim().is_empty() && !title.trim().is_empty() => {
+            Some((artist.trim().to_owned(), title.trim().to_owned()))
+        }
+        _ => Some((String::new(), song_part.to_owned())),
+    }
+}
+
+fn press_fallback_media_key(cmd: MediaCommand) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+        VK_MEDIA_PREV_TRACK, keybd_event,
+    };
+    let vk = match cmd {
+        MediaCommand::TogglePlayPause => VK_MEDIA_PLAY_PAUSE,
+        MediaCommand::Next => VK_MEDIA_NEXT_TRACK,
+        MediaCommand::Previous => VK_MEDIA_PREV_TRACK,
+        _ => return,
+    };
+    unsafe {
+        keybd_event(vk.0 as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
+        keybd_event(vk.0 as u8, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
     }
 }
