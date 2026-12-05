@@ -210,7 +210,6 @@ fn visible_tabs(config: &Config) -> Vec<IslandTab> {
         tabs.push(IslandTab::Pomodoro);
     }
     tabs.push(IslandTab::Controls);
-    tabs.push(IslandTab::Screenshot);
     if config.show_game_guide {
         tabs.push(IslandTab::GameGuide);
     }
