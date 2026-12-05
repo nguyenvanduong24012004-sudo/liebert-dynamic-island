@@ -388,12 +388,10 @@ pub fn spawn_media_listener(
             let mut last_snapshot: Option<MediaSnapshot> = None;
             let mut cached_art: CachedAlbumArt = None;
             loop {
-                let mut current = manager
+                let current = manager
                     .as_ref()
-                    .and_then(|m| read_smtc_track(m, &mut cached_art));
-                if current.is_none() {
-                    current = title_fallback.poll();
-                }
+                    .and_then(|m| read_smtc_track(m, &mut cached_art))
+                    .or_else(|| title_fallback.poll());
                 let snapshot =
                     current
                         .as_ref()
@@ -1262,7 +1260,7 @@ fn collect_window_titles() -> Vec<String> {
 fn find_title_track() -> Option<(String, String)> {
     collect_window_titles()
         .iter()
-        .find_map(|t| parse_title_track(t))
+        .find_map(|t| parse_title_track(t.as_str()))
 }
 
 /// Turns a window title like "(3) Artist - Song - YouTube Music - Google Chrome"
@@ -1276,14 +1274,8 @@ fn parse_title_track(window_title: &str) -> Option<(String, String)> {
     {
         t = t[end + 2..].trim();
     }
-    let song_part = if let Some(i) = t.find(" - YouTube Music") {
-        &t[..i]
-    } else if let Some(i) = t.find(" - YouTube") {
-        &t[..i]
-    } else {
-        return None;
-    };
-    let song_part = song_part.trim();
+    let cut = t.find(" - YouTube Music").or_else(|| t.find(" - YouTube"))?;
+    let song_part = t[..cut].trim();
     if song_part.is_empty() {
         return None;
     }
