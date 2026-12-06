@@ -122,6 +122,13 @@ enum ControlsModal {
     Output,
 }
 
+/// One saved text snippet in the clipboard holder (memory only, never written to disk).
+struct HolderItem {
+    text: String,
+    /// Set when the item was copied back; it expires 10 minutes after that.
+    used_at: Option<Instant>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IslandTab {
     Overview,
@@ -148,7 +155,7 @@ impl IslandTab {
             Self::Calendar => "CALENDAR",
             Self::Pomodoro => "TIMER",
             Self::Controls => "CONTROLS",
-            Self::Screenshot => "SCREENSHOT",
+            Self::Screenshot => "CLIPBOARD",
             Self::GameGuide => "GAME GUIDE",
             Self::Discord => "DISCORD",
             Self::System => "SYSTEM",
@@ -165,7 +172,7 @@ impl IslandTab {
             Self::Calendar => IconKind::Calendar,
             Self::Pomodoro => IconKind::Timer,
             Self::Controls => IconKind::Controls,
-            Self::Screenshot => IconKind::Screenshot,
+            Self::Screenshot => IconKind::TodoCheck,
             Self::GameGuide => IconKind::Gamepad,
             Self::Discord => IconKind::Discord,
             Self::System => IconKind::Cpu,
@@ -210,6 +217,7 @@ fn visible_tabs(config: &Config) -> Vec<IslandTab> {
         tabs.push(IslandTab::Pomodoro);
     }
     tabs.push(IslandTab::Controls);
+    tabs.push(IslandTab::Screenshot);
     if config.show_game_guide {
         tabs.push(IslandTab::GameGuide);
     }
@@ -435,6 +443,7 @@ pub struct IslandApp {
     notif_swipe: Option<(String, f32)>,
     pending_user_seek_until: Option<Instant>,
     hover_dwell_since: Option<Instant>,
+    holder_items: Vec<HolderItem>,
     music_play_started_at: Option<Instant>,
     notif_gooey_started_at: Option<Instant>,
     update_tx: mpsc::Sender<UpdateWorkerMsg>,
@@ -632,6 +641,7 @@ impl IslandApp {
             notif_swipe: None,
             pending_user_seek_until: None,
             hover_dwell_since: None,
+            holder_items: Vec::new(),
             music_play_started_at: None,
             notif_gooey_started_at: None,
             update_tx,
@@ -1548,7 +1558,7 @@ impl IslandApp {
         }
 
         let want_controls_polling =
-            matches!(self.active_tab, IslandTab::Controls | IslandTab::Screenshot);
+            matches!(self.active_tab, IslandTab::Controls);
         if want_controls_polling != self.controls_polling_active {
             self.controls_polling_active = want_controls_polling;
             if let Some(tx) = self.channels.controls_cmd_tx.as_ref() {
@@ -4885,7 +4895,7 @@ impl IslandApp {
                     IslandTab::Calendar => self.render_calendar_tab(ui),
                     IslandTab::Pomodoro => self.render_pomodoro_tab(ui, now),
                     IslandTab::Controls => self.render_controls_tab(ui),
-                    IslandTab::Screenshot => self.render_screenshot_tab(ui),
+                    IslandTab::Screenshot => self.render_holder_tab(ui, ctx),
                     IslandTab::GameGuide => self.render_game_guide_tab(ui, ctx),
                     IslandTab::Discord => self.render_discord_tab(ui, ctx),
                     IslandTab::System => self.render_system_tab(ui, ctx),
@@ -8135,6 +8145,147 @@ impl IslandApp {
         );
         let _ = id;
         resp.clicked()
+    }
+
+    fn holder_preview(text: &str) -> String {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if flat.chars().count() > 46 {
+            let cut: String = flat.chars().take(45).collect();
+            format!("{cut}...")
+        } else {
+            flat
+        }
+    }
+
+    fn holder_read_clipboard() -> Option<String> {
+        #[cfg(windows)]
+        {
+            crate::platform::windows_settings::read_clipboard_text()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    fn holder_save(&mut self, text: String) {
+        let text: String = text.trim().chars().take(20_000).collect();
+        if text.is_empty() {
+            return;
+        }
+        self.holder_items.retain(|it| it.text != text);
+        self.holder_items.insert(0, HolderItem { text, used_at: None });
+        self.holder_items.truncate(10);
+    }
+
+    /// Clipboard holder: press "Save clipboard" to keep the text you last copied, click an
+    /// item to copy it back. Items live in memory only and expire 10 minutes after use.
+    fn render_holder_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let s = self.config.scale;
+        let text_col = self.text_color32();
+        let muted = self.muted_color32();
+        let now = Instant::now();
+        self.holder_items.retain(|it| match it.used_at {
+            Some(t) => now.duration_since(t) < Duration::from_secs(600),
+            None => true,
+        });
+
+        let mut save_now = false;
+        let mut clear_all = false;
+        ui.horizontal(|ui| {
+            if ui
+                .add(egui::Button::new(
+                    RichText::new("Save clipboard")
+                        .font(ui_bold_font(10.5 * s))
+                        .color(text_col),
+                ))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                save_now = true;
+            }
+            if !self.holder_items.is_empty()
+                && ui
+                    .add(egui::Button::new(
+                        RichText::new("Clear all")
+                            .font(FontId::proportional(10.5 * s))
+                            .color(muted),
+                    ))
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+            {
+                clear_all = true;
+            }
+        });
+        if save_now && let Some(text) = Self::holder_read_clipboard() {
+            self.holder_save(text);
+        }
+        if clear_all {
+            self.holder_items.clear();
+        }
+
+        ui.add_space(4.0 * s);
+        if self.holder_items.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space(14.0 * s);
+                ui.label(
+                    RichText::new("Copy something, then press Save clipboard")
+                        .font(FontId::proportional(11.0 * s))
+                        .color(muted),
+                );
+            });
+            return;
+        }
+
+        let mut copy_idx: Option<usize> = None;
+        let mut delete_idx: Option<usize> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height(ui.available_height())
+            .show(ui, |ui| {
+                for (idx, item) in self.holder_items.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 30.0 * s).max(40.0);
+                        let col = if item.used_at.is_some() { muted } else { text_col };
+                        let label = RichText::new(Self::holder_preview(&item.text))
+                            .font(FontId::proportional(11.0 * s))
+                            .color(col);
+                        let resp = ui
+                            .add_sized(
+                                Vec2::new(w, 20.0 * s),
+                                egui::Button::new(label).frame(false),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Click to copy");
+                        if resp.clicked() {
+                            copy_idx = Some(idx);
+                        }
+                        if ui
+                            .add(egui::Button::new(
+                                RichText::new("x")
+                                    .font(FontId::proportional(11.0 * s))
+                                    .color(muted),
+                            ))
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            delete_idx = Some(idx);
+                        }
+                    });
+                }
+            });
+
+        if let Some(i) = copy_idx
+            && let Some(item) = self.holder_items.get_mut(i)
+        {
+            ctx.copy_text(item.text.clone());
+            item.used_at = Some(Instant::now());
+        }
+        if let Some(i) = delete_idx
+            && i < self.holder_items.len()
+        {
+            self.holder_items.remove(i);
+        }
     }
 
     fn render_screenshot_tab(&mut self, ui: &mut egui::Ui) {
