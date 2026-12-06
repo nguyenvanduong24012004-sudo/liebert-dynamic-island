@@ -1105,6 +1105,11 @@ unsafe fn get_win32_clipboard(hwnd: HWND) -> Option<String> {
     result
 }
 
+/// Reads the current clipboard text, if there is any.
+pub fn read_clipboard_text() -> Option<String> {
+    unsafe { get_win32_clipboard(HWND(std::ptr::null_mut())) }
+}
+
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
