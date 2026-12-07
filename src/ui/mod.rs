@@ -2004,7 +2004,13 @@ impl IslandApp {
                     ((top_y + self.current_size.y + pad) * ppp) as i32,
                 )
                 .unwrap_or(self.last_egui_hovered);
-                over_pill || ((self.state.hovered || peek_mode) && top_trigger.unwrap_or(false))
+                // `self.state.peeking` still holds last frame's result: once the island was
+                // revealed by the top trigger it stays revealed while the cursor remains in
+                // that zone. Without this, a trigger zone wider/taller than the small idle pill
+                // made it show and hide again and again (flicker) with auto-hide on.
+                over_pill
+                    || ((self.state.hovered || peek_mode || self.state.peeking)
+                        && top_trigger.unwrap_or(false))
             }
         } else {
             let pointer_busy = ctx.input(|i| i.pointer.any_down());
