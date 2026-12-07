@@ -712,14 +712,6 @@ pub fn ensure_overlay_topmost(window_title: &str, force: bool) {
     let _ = (window_title, force);
 }
 
-/// Floats/pins the docked guide browser over the expanded card. Only Hyprland exposes a
-/// scriptable foreign-window API; other Linux compositors keep the Chromium-provided
-/// geometry, and Windows positions the HWND directly, so this facade is Linux-only.
-#[cfg(target_os = "linux")]
-pub fn dock_guide_browser(pid: u32, x: f32, y: f32, width: f32, height: f32) {
-    linux::dock_guide_browser(pid, x, y, width, height);
-}
-
 pub fn sync_overlay_window(
     window_title: &str,
     x_logical: f32,

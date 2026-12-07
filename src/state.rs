@@ -548,13 +548,6 @@ impl IslandState {
         self.peeking = peeking;
     }
 
-    /// Delays auto-dismiss while the user is dwelling over a compact notification prior to expand.
-    pub fn hold_collapse_during_hover(&mut self, now: Instant) {
-        if self.active.is_some() && !self.hovered {
-            self.collapse_deadline = Some(now + self.collapse_timeout);
-        }
-    }
-
     pub fn set_collapse_timeout(&mut self, timeout: Duration) {
         self.collapse_timeout = timeout;
     }

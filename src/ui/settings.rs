@@ -20,7 +20,6 @@ use crate::config::{
 };
 use crate::discord::{DISCORD_DEFAULT_REDIRECT_URI, run_discord_oauth_browser};
 use crate::platform::light::{self as platform_light, InstalledFont};
-use crate::todo::TodoStore;
 pub use crate::ui::icons::SETTINGS_WINDOW_TITLE;
 use crate::ui::icons::{
     IconKind, NeutralRamp, SP_1, SP_2, SP_3, SP_4, SP_6, SettingsTab, icon_button, paint_icon,
@@ -489,8 +488,6 @@ pub struct SettingsWindowState<'a> {
     pub focus_requested: &'a mut bool,
     pub tab: &'a mut SettingsTab,
     pub config: &'a mut Config,
-    pub todos: &'a mut TodoStore,
-    pub new_todo_input: &'a mut String,
     pub calendar_url_input: &'a mut String,
     pub calendar_events: &'a [CalendarEvent],
     pub calendar_status: &'a str,
@@ -506,8 +503,6 @@ struct DeferredSettingsState {
     focus_requested: bool,
     tab: SettingsTab,
     config: Config,
-    todos: TodoStore,
-    new_todo_input: String,
     calendar_url_input: String,
     calendar_events: Vec<CalendarEvent>,
     calendar_status: String,
@@ -980,14 +975,11 @@ fn paint_settings_pill_bar(
 pub(crate) struct SettingsBodyState<'a> {
     pub tab: &'a mut SettingsTab,
     pub config: &'a mut Config,
-    pub todos: &'a mut TodoStore,
-    pub new_todo_input: &'a mut String,
     pub calendar_url_input: &'a mut String,
     pub calendar_events: &'a [CalendarEvent],
     pub calendar_status: &'a str,
     pub calendar_cmd_tx: Option<&'a mpsc::Sender<CalendarCommand>>,
     pub config_dirty: &'a mut bool,
-    pub todos_dirty: &'a mut bool,
     pub test_notification_requested: &'a mut bool,
     pub calendar_set_url_requested: &'a mut Option<String>,
     pub calendar_refresh_requested: &'a mut bool,
@@ -1062,10 +1054,6 @@ fn render_active_settings_tab_scroll(ui: &mut egui::Ui, st: &mut SettingsBodySta
             }
             SettingsTab::Battery => {
                 render_battery_tab(ui, st.config, st.config_dirty);
-            }
-            SettingsTab::Todo => {
-                *st.todos_dirty |=
-                    render_todo_tab(ui, st.config.accent_color, st.todos, st.new_todo_input);
             }
             SettingsTab::Calendar => render_calendar_tab(ui, st),
             SettingsTab::About => render_about_tab(ui, st.config, st.about_changelogs),
@@ -1280,8 +1268,6 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                 *st.focus_requested = ds.focus_requested;
                 *st.tab = ds.tab;
                 *st.config = ds.config.clone();
-                *st.todos = ds.todos.clone();
-                *st.new_todo_input = ds.new_todo_input.clone();
                 *st.calendar_url_input = ds.calendar_url_input.clone();
                 *st.installed_fonts = ds.installed_fonts.clone();
                 *st.font_search = ds.font_search.clone();
@@ -1303,8 +1289,6 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
             ds.focus_requested = *st.focus_requested;
             ds.tab = *st.tab;
             ds.config = st.config.clone();
-            ds.todos = st.todos.clone();
-            ds.new_todo_input = st.new_todo_input.clone();
             ds.calendar_url_input = st.calendar_url_input.clone();
             if ds.calendar_status != st.calendar_status
                 || ds.calendar_events.len() != st.calendar_events.len()
@@ -1326,8 +1310,6 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                 focus_requested: *st.focus_requested,
                 tab: *st.tab,
                 config: st.config.clone(),
-                todos: st.todos.clone(),
-                new_todo_input: st.new_todo_input.clone(),
                 calendar_url_input: st.calendar_url_input.clone(),
                 calendar_events: st.calendar_events.to_vec(),
                 calendar_status: st.calendar_status.to_owned(),
@@ -1391,16 +1373,13 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                 .inner_margin(egui::Margin::same(SP_3 as i8));
 
             let mut local_config_dirty = false;
-            let mut local_todos_dirty = false;
             let mut local_test_notif = false;
             let mut cal_refresh_req = false;
             let mut check_update_requested = false;
             let mut install_update_requested = false;
             let prev_tab = ds.tab;
-            let prev_new_todo = ds.new_todo_input.clone();
             let prev_cal_url = ds.calendar_url_input.clone();
             let prev_font_search = ds.font_search.clone();
-            let prev_todo_len = ds.todos.items.len();
 
             ds.update_ui.poll();
             let ds_cfg = &mut ds.config;
@@ -1435,14 +1414,11 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                         &mut SettingsBodyState {
                             tab: &mut ds.tab,
                             config: &mut ds.config,
-                            todos: &mut ds.todos,
-                            new_todo_input: &mut ds.new_todo_input,
                             calendar_url_input: &mut ds.calendar_url_input,
                             calendar_events: &ds.calendar_events,
                             calendar_status: &ds.calendar_status,
                             calendar_cmd_tx: Some(&ds.calendar_cmd_tx),
                             config_dirty: &mut local_config_dirty,
-                            todos_dirty: &mut local_todos_dirty,
                             test_notification_requested: &mut local_test_notif,
                             calendar_set_url_requested: &mut None,
                             calendar_refresh_requested: &mut cal_refresh_req,
@@ -1472,13 +1448,10 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
             }
 
             if local_config_dirty
-                || local_todos_dirty
                 || local_test_notif
                 || ds.tab != prev_tab
-                || ds.new_todo_input != prev_new_todo
                 || ds.calendar_url_input != prev_cal_url
                 || ds.font_search != prev_font_search
-                || ds.todos.items.len() != prev_todo_len
             {
                 ds.config_dirty_out |= local_config_dirty;
                 ds.test_notif_out |= local_test_notif;
@@ -1498,8 +1471,6 @@ pub enum SettingsIpcTarget {
 pub struct StandaloneSettingsApp {
     tab: SettingsTab,
     pub config: Config,
-    todos: TodoStore,
-    new_todo_input: String,
     calendar_url_input: String,
     installed_fonts: Option<Vec<InstalledFont>>,
     font_search: String,
@@ -1518,12 +1489,9 @@ impl StandaloneSettingsApp {
         let config = Config::load();
         let calendar_url_input = config.google_calendar_ics_url.clone();
         let applied_font_name = config.font_name.clone();
-        let todos = TodoStore::load();
         Self {
             tab: SettingsTab::Appearance,
             config,
-            todos,
-            new_todo_input: String::new(),
             calendar_url_input,
             installed_fonts: None,
             font_search: String::new(),
@@ -1577,7 +1545,6 @@ impl StandaloneSettingsApp {
             .inner_margin(egui::Margin::same(SP_3 as i8));
 
         let mut config_dirty = false;
-        let mut todos_dirty = false;
         let mut test_notif = false;
         let mut cal_set_url = None;
         let mut cal_refresh = false;
@@ -1622,14 +1589,11 @@ impl StandaloneSettingsApp {
                     &mut SettingsBodyState {
                         tab: &mut self.tab,
                         config: &mut self.config,
-                        todos: &mut self.todos,
-                        new_todo_input: &mut self.new_todo_input,
                         calendar_url_input: &mut self.calendar_url_input,
                         calendar_events: &[],
                         calendar_status: cal_status,
                         calendar_cmd_tx: None,
                         config_dirty: &mut config_dirty,
-                        todos_dirty: &mut todos_dirty,
                         test_notification_requested: &mut test_notif,
                         calendar_set_url_requested: &mut cal_set_url,
                         calendar_refresh_requested: &mut cal_refresh,
@@ -1660,9 +1624,6 @@ impl StandaloneSettingsApp {
                 }
                 self.notify("config");
             }
-        }
-        if todos_dirty {
-            self.notify("todos");
         }
         if test_notif {
             self.notify("test_notif");
@@ -2923,16 +2884,8 @@ fn render_features_tab(
             None,
             accent,
         );
-        changed |= setting_toggle_row(ui, &mut config.show_todo, "Tasks tab", None, accent);
         changed |= setting_toggle_row(ui, &mut config.show_calendar, "Calendar tab", None, accent);
         changed |= setting_toggle_row(ui, &mut config.show_pomodoro, "Timer tab", None, accent);
-        changed |= setting_toggle_row_new(
-            ui,
-            &mut config.show_game_guide,
-            "Game Guide tab",
-            Some("Genshin Impact interactive map & Valorant lineup search"),
-            accent,
-        );
     });
 
     ui.add_space(SP_3);
@@ -3218,123 +3171,6 @@ fn render_updates_tab(
     if changed {
         *config_dirty = true;
     }
-}
-
-fn render_todo_tab(
-    ui: &mut egui::Ui,
-    accent: [u8; 3],
-    todos: &mut TodoStore,
-    new_todo_input: &mut String,
-) -> bool {
-    let mut dirty = false;
-    let total = todos.items.len();
-    let pending = todos.pending_count();
-    let done = total.saturating_sub(pending);
-    let pal = SettingsPalette::of(ui);
-    let accent_col = pal.readable_accent(accent);
-    let count_note = format!("{done}/{total} done");
-
-    settings_section(ui, "New task", None, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SP_2;
-            let resp = ui.add(
-                egui::TextEdit::singleline(new_todo_input)
-                    .hint_text("Add a task")
-                    .desired_width((ui.available_width() - 80.0).max(120.0)),
-            );
-            let submit = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                || settings_button(ui, "Add", true, accent).clicked();
-            if submit && todos.add(new_todo_input).is_some() {
-                new_todo_input.clear();
-                dirty = true;
-                resp.request_focus();
-            }
-        });
-    });
-
-    ui.add_space(SP_3);
-
-    settings_section(ui, "Tasks", Some((&count_note, pal.muted)), |ui| {
-        if total > 0 {
-            paint_settings_pill_bar(
-                ui,
-                ui.available_width(),
-                4.0,
-                done as f32 / total as f32,
-                accent_col,
-            );
-        }
-        if done > 0 {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if settings_button(ui, "Clear done", false, accent).clicked() {
-                        todos.clear_done();
-                        dirty = true;
-                    }
-                });
-            });
-        }
-
-        let mut toggle_id = None;
-        let mut remove_id = None;
-        if todos.items.is_empty() {
-            setting_overview(ui, "No tasks queued");
-        }
-        for (idx, item) in todos.items.iter().enumerate() {
-            egui::Frame::new()
-                .fill(pal.subcard_bg)
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(SP_3 as i8, SP_2 as i8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let mut item_done = item.done;
-                        let txt = if item.done {
-                            RichText::new(&item.text).color(pal.muted).strikethrough()
-                        } else {
-                            RichText::new(&item.text).color(pal.text_strong)
-                        };
-                        if ui
-                            .push_id(("settings_todo", item.id, idx), |ui| {
-                                ui.checkbox(&mut item_done, txt)
-                            })
-                            .inner
-                            .changed()
-                        {
-                            toggle_id = Some(item.id);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button(
-                                ui,
-                                IconKind::Close,
-                                Vec2::splat(22.0),
-                                11.0,
-                                pal.muted,
-                                Color32::TRANSPARENT,
-                                CornerRadius::same(6),
-                            )
-                            .on_hover_text("Remove task")
-                            .clicked()
-                            {
-                                remove_id = Some(item.id);
-                            }
-                        });
-                    });
-                });
-        }
-        if let Some(id) = toggle_id {
-            todos.toggle(id);
-            dirty = true;
-        }
-        if let Some(id) = remove_id {
-            todos.remove(id);
-            dirty = true;
-        }
-    });
-
-    if dirty && let Err(err) = todos.save() {
-        eprintln!("Failed to save todos: {err}");
-    }
-    dirty
 }
 
 pub(crate) fn apply_settings_theme(ui: &mut egui::Ui, accent: [u8; 3], is_light: bool) {

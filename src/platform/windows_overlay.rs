@@ -53,7 +53,6 @@ const OVERLAY_CLASS_NAME: &str = "LiebertDynamicIslandLayered";
 
 enum SettingsIpcCmd {
     ConfigUpdated,
-    TodosUpdated,
     TestNotification,
     CalendarSetUrl(String),
     CalendarRefresh,
@@ -454,7 +453,6 @@ fn spawn_settings_tcp_listener(
                 for line in reader.lines().map_while(Result::ok) {
                     let cmd = match line.as_str() {
                         "config" => Some(SettingsIpcCmd::ConfigUpdated),
-                        "todos" => Some(SettingsIpcCmd::TodosUpdated),
                         "test_notif" => Some(SettingsIpcCmd::TestNotification),
                         "cal_refresh" => Some(SettingsIpcCmd::CalendarRefresh),
                         "check_update" => Some(SettingsIpcCmd::CheckUpdate),
@@ -511,8 +509,6 @@ pub fn try_run_layered_direct(
     let mut config = config;
     config.show_lyrics = false;
     config.show_calendar = false;
-    config.show_todo = false;
-    config.show_game_guide = false;
     config.show_idle_mascot = false;
     config.show_discord_tab = false;
     let wake_hwnd = Arc::new(AtomicIsize::new(0));
@@ -707,9 +703,6 @@ fn run_layered_loop(
                     let cfg = Config::load();
                     app.apply_external_config(cfg.clone(), &egui_ctx);
                     app.send_config_to_daemon(cfg);
-                }
-                SettingsIpcCmd::TodosUpdated => {
-                    app.reload_todos(&egui_ctx);
                 }
                 SettingsIpcCmd::TestNotification => {
                     app.trigger_test_notification(&egui_ctx);

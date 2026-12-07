@@ -374,11 +374,9 @@ pub struct Config {
     pub translate_lyrics: bool,
     pub lyric_translate_lang: String,
     pub lyric_offset_ms: i64,
-    pub show_todo: bool,
     pub show_calendar: bool,
     pub show_pomodoro: bool,
     pub show_battery: bool,
-    pub show_game_guide: bool,
     pub start_with_os: bool,
     pub pomodoro_focus_mins: u64,
     pub pomodoro_short_break_mins: u64,
@@ -481,11 +479,9 @@ impl Default for Config {
             translate_lyrics: true,
             lyric_translate_lang: "id".to_owned(),
             lyric_offset_ms: 0,
-            show_todo: true,
             show_calendar: true,
             show_pomodoro: true,
             show_battery: true,
-            show_game_guide: true,
             start_with_os: false,
             pomodoro_focus_mins: 25,
             pomodoro_short_break_mins: 5,
@@ -1079,8 +1075,6 @@ impl Config {
     fn lite(mut self) -> Self {
         self.show_lyrics = false;
         self.show_calendar = false;
-        self.show_todo = false;
-        self.show_game_guide = false;
         self.show_idle_mascot = false;
         self.show_discord_tab = false;
         self
@@ -1215,8 +1209,7 @@ mod tests {
         assert_eq!(IdlePillIcon::ALL.len(), 18);
         assert_eq!(cfg.background_material, BackgroundMaterial::Solid);
         assert_eq!(cfg.clock_timezone, "Local");
-        assert!(cfg.show_notifications && cfg.show_lyrics && cfg.show_todo && cfg.show_calendar);
-        assert!(cfg.show_game_guide);
+        assert!(cfg.show_notifications && cfg.show_lyrics && cfg.show_calendar);
         assert!(cfg.notification_sound && cfg.auto_update);
         assert_eq!(cfg.hover_delay_ms, 200);
         assert_eq!(cfg.tab_switch_delay_ms, 120);

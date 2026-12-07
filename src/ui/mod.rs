@@ -44,13 +44,6 @@ use crate::config::{
     LyricLayout, SliderShape, TextAlign, ThemeMode,
 };
 use crate::controls::{ControlsCommand, SystemControlsSnapshot};
-use crate::game_guide::{
-    GENSHIN_MARKER_CHIPS, GENSHIN_REGIONS, GameGuideGame, GuideBrowserPlacement,
-    GuideBrowserSession, VALORANT_AGENTS, VALORANT_MAPS, ValorantGuideResult,
-    ValorantSearchOutcome, ValorantSearchSource, build_genshin_map_url,
-    build_valorant_fallback_url, open_embedded_app_window, open_external_url,
-    spawn_valorant_search,
-};
 use crate::ipc::{DaemonSnapshot, UiToDaemon};
 use crate::lyrics::{LyricsData, LyricsRequest, active_karaoke};
 use crate::platform::{
@@ -61,7 +54,6 @@ use crate::pomodoro::{PomodoroPhase, PomodoroTimer};
 use crate::sound;
 use crate::state::{IslandState, IslandVisualState, ListenerStatus, NotificationItem};
 use crate::sysmon::{SysmonCommand, SystemMetrics};
-use crate::todo::TodoStore;
 use crate::tray::{TrayAction, TrayController};
 use crate::ui::icons::{
     MascotMusicMotion, SettingsTab, paint_icon, paint_mascot_fx, paint_mascot_music,
@@ -134,12 +126,10 @@ enum IslandTab {
     Overview,
     Notifications,
     Music,
-    Todo,
     Calendar,
     Pomodoro,
     Controls,
     Screenshot,
-    GameGuide,
     Discord,
     System,
     Battery,
@@ -151,12 +141,10 @@ impl IslandTab {
             Self::Overview => "HOME",
             Self::Notifications => "NOTIFICATIONS",
             Self::Music => "MUSIC",
-            Self::Todo => "TASKS",
             Self::Calendar => "CALENDAR",
             Self::Pomodoro => "TIMER",
             Self::Controls => "CONTROLS",
             Self::Screenshot => "CLIPBOARD",
-            Self::GameGuide => "GAME GUIDE",
             Self::Discord => "DISCORD",
             Self::System => "SYSTEM",
             Self::Battery => "BATTERY",
@@ -168,12 +156,10 @@ impl IslandTab {
             Self::Overview => IconKind::Home,
             Self::Notifications => IconKind::Bell,
             Self::Music => IconKind::MusicNote,
-            Self::Todo => IconKind::TodoCheck,
             Self::Calendar => IconKind::Calendar,
             Self::Pomodoro => IconKind::Timer,
             Self::Controls => IconKind::Controls,
             Self::Screenshot => IconKind::TodoCheck,
-            Self::GameGuide => IconKind::Gamepad,
             Self::Discord => IconKind::Discord,
             Self::System => IconKind::Cpu,
             Self::Battery => IconKind::Battery,
@@ -194,8 +180,6 @@ impl IslandTab {
             Self::Notifications
             | Self::Controls
             | Self::Screenshot
-            | Self::Todo
-            | Self::GameGuide
             | Self::Discord => Some(IdleDisplayMode::Clock),
         }
     }
@@ -207,9 +191,6 @@ fn visible_tabs(config: &Config) -> Vec<IslandTab> {
     if config.show_lyrics {
         tabs.push(IslandTab::Music);
     }
-    if config.show_todo {
-        tabs.push(IslandTab::Todo);
-    }
     if config.show_calendar {
         tabs.push(IslandTab::Calendar);
     }
@@ -218,9 +199,6 @@ fn visible_tabs(config: &Config) -> Vec<IslandTab> {
     }
     tabs.push(IslandTab::Controls);
     tabs.push(IslandTab::Screenshot);
-    if config.show_game_guide {
-        tabs.push(IslandTab::GameGuide);
-    }
     if config.show_discord_tab {
         tabs.push(IslandTab::Discord);
     }
@@ -244,9 +222,6 @@ fn navigate_tab(current: IslandTab, direction: i32, config: &Config) -> IslandTa
 /// Fixed transparent window size big enough for the largest card, so hover/notch animations
 /// never resize the OS window (the cause of open/close flicker).
 #[cfg_attr(not(windows), allow(dead_code))]
-/// Expanded Game Guide card height while the docked browser tab is visible.
-const GUIDE_BROWSER_CARD_HEIGHT: f32 = 452.0;
-
 /// Height of the tallest card that can still appear (System tab with storage expanded is 356);
 /// sets the fixed window canvas, so a smaller value means fewer pixels to draw and upload.
 const CANVAS_CARD_HEIGHT: f32 = 360.0;
@@ -312,14 +287,6 @@ struct PendingTabSwitch {
 
 const TAB_TRANSITION_MS: u64 = 180;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum TodoFilter {
-    #[default]
-    All,
-    Active,
-    Done,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct LyricHeightCache {
     key: (
@@ -367,8 +334,6 @@ pub struct IslandApp {
     loaded_extra_scripts: u8,
     cjk_scanned_key: Option<(String, String, usize)>,
     lyric_height_cache: Option<LyricHeightCache>,
-    todos: TodoStore,
-    todo_filter: TodoFilter,
     calendar_events: Vec<CalendarEvent>,
     calendar_status: String,
     alerted_events: HashSet<(String, i64)>,
@@ -395,7 +360,6 @@ pub struct IslandApp {
     settings_focus_requested: bool,
     settings_os_focus_pending: bool,
     settings_tab: SettingsTab,
-    new_todo_input: String,
     calendar_url_input: String,
     current_size: Vec2,
     size_velocity: Vec2,
@@ -462,38 +426,6 @@ pub struct IslandApp {
     sys_storage_expanded: bool,
     last_config_idle_display: IdleDisplayMode,
     last_sysmon_enabled: Option<bool>,
-    guide_game: GameGuideGame,
-    guide_genshin_region: usize,
-    guide_genshin_marker_query: String,
-    guide_genshin_status: Option<String>,
-    guide_val_source: ValorantSearchSource,
-    guide_val_agent: String,
-    guide_val_map: String,
-    guide_val_picker: Option<ValorantFilterPicker>,
-    guide_val_query: String,
-    guide_val_results: Vec<ValorantGuideResult>,
-    guide_val_loading: bool,
-    guide_val_error: Option<String>,
-    guide_val_fallback_url: Option<String>,
-    guide_val_query_id: u64,
-    guide_val_tx: mpsc::Sender<ValorantSearchOutcome>,
-    guide_val_rx: mpsc::Receiver<ValorantSearchOutcome>,
-    guide_browser: Option<GuideBrowserSession>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ValorantFilterPicker {
-    Agent,
-    Map,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct GuideThemeStyle {
-    accent: Color32,
-    text_col: Color32,
-    muted: Color32,
-    is_light: bool,
-    s: f32,
 }
 
 impl IslandApp {
@@ -549,7 +481,6 @@ impl IslandApp {
         let applied_font_name = config.font_name.clone();
         let last_config_idle_display = config.idle_display;
         let (update_tx, update_rx) = mpsc::channel();
-        let (guide_val_tx, guide_val_rx) = mpsc::channel();
 
         Self {
             config,
@@ -572,8 +503,6 @@ impl IslandApp {
             loaded_extra_scripts: 0,
             cjk_scanned_key: None,
             lyric_height_cache: None,
-            todos: TodoStore::load(),
-            todo_filter: TodoFilter::All,
             calendar_events: Vec::new(),
             calendar_status: if calendar_url_input.is_empty() {
                 "Not configured".to_owned()
@@ -594,7 +523,6 @@ impl IslandApp {
             settings_focus_requested: false,
             settings_os_focus_pending: false,
             settings_tab: SettingsTab::Appearance,
-            new_todo_input: String::new(),
             calendar_url_input,
             current_size: initial_size,
             size_velocity: Vec2::ZERO,
@@ -672,23 +600,6 @@ impl IslandApp {
             sys_storage_expanded: false,
             last_config_idle_display,
             last_sysmon_enabled: None,
-            guide_game: GameGuideGame::default(),
-            guide_genshin_region: 0,
-            guide_genshin_marker_query: String::new(),
-            guide_genshin_status: None,
-            guide_val_source: ValorantSearchSource::default(),
-            guide_val_agent: VALORANT_AGENTS[0].to_owned(),
-            guide_val_map: VALORANT_MAPS[0].to_owned(),
-            guide_val_picker: None,
-            guide_val_query: String::new(),
-            guide_val_results: Vec::new(),
-            guide_val_loading: false,
-            guide_val_error: None,
-            guide_val_fallback_url: None,
-            guide_val_query_id: 0,
-            guide_val_tx,
-            guide_val_rx,
-            guide_browser: None,
         }
     }
 
@@ -942,7 +853,7 @@ impl IslandApp {
         if self.active_tab != IslandTab::Overview {
             return false;
         }
-        Self::should_hide_for_fullscreen(&self.config, fs, self.controls.recording)
+        Self::should_hide_for_fullscreen(&self.config, fs, false)
     }
 
     fn clock_pill_target_size(&self, s: f32) -> Vec2 {
@@ -1079,15 +990,7 @@ impl IslandApp {
                     } else {
                         244.0
                     }
-                } else if self.active_tab == IslandTab::GameGuide {
-                    if self.guide_browser.is_some() {
-                        GUIDE_BROWSER_CARD_HEIGHT
-                    } else {
-                        276.0
-                    }
-                } else if self.active_tab == IslandTab::Todo
-                    || self.active_tab == IslandTab::Notifications
-                {
+                } else if self.active_tab == IslandTab::Notifications {
                     236.0
                 } else if matches!(
                     self.active_tab,
@@ -1751,14 +1654,6 @@ impl IslandApp {
                 }
             }
         }
-        while let Ok(outcome) = self.guide_val_rx.try_recv() {
-            if outcome.query_id == self.guide_val_query_id {
-                self.guide_val_loading = false;
-                self.guide_val_fallback_url = Some(outcome.fallback_url);
-                self.guide_val_error = outcome.error;
-                self.guide_val_results = outcome.results;
-            }
-        }
         (want_exit, open_settings_req)
     }
 
@@ -2207,12 +2102,6 @@ impl IslandApp {
     }
 
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-    pub fn reload_todos(&mut self, ctx: &egui::Context) {
-        self.todos = TodoStore::load();
-        ctx.request_repaint();
-    }
-
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn trigger_test_notification(&mut self, ctx: &egui::Context) {
         self.push_test_notification(Instant::now());
         ctx.request_repaint();
@@ -2461,12 +2350,7 @@ impl IslandApp {
 
         self.state.set_peeking(raw_hovered);
         let hover_dwell_until: Option<Instant> = None;
-        let hovered = if self.guide_browser.is_some() {
-            // The attached browser tab lives outside the Island window, so hovering it would
-            // otherwise collapse the card behind the page. Keep the card expanded until the
-            // user closes the tab or switches away from Game Guide.
-            true
-        } else if self.state.hovered {
+        let hovered = if self.state.hovered {
             if raw_hovered {
                 true
             } else {
@@ -2495,10 +2379,8 @@ impl IslandApp {
             self.last_visual_state = self.state.visual;
             if prev_v == IslandVisualState::Expanded && self.state.visual == IslandVisualState::Idle
             {
-                self.close_game_guide_browser();
                 self.lyric_height_cache = None;
                 self.pending_tab_switch = None;
-                self.guide_val_picker = None;
                 ctx.forget_all_images();
                 platform::trim_heap();
             }
@@ -2537,17 +2419,10 @@ impl IslandApp {
             platform::trim_heap();
         }
         if mode == OverlayBackendMode::Eframe {
-            // While the docked browser tab is open it has to stay above this always-on-top
-            // overlay, otherwise re-raising the Island would paint the card over the page.
-            let guide_browser_active = self.guide_browser.is_some();
             if became_visible {
                 ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-                if !guide_browser_active {
-                    platform::ensure_overlay_topmost(WINDOW_TITLE, true);
-                }
-            } else if visible
-                && !guide_browser_active
-                && !(self.state.hide_in_fullscreen && self.state.fullscreen_active)
+                platform::ensure_overlay_topmost(WINDOW_TITLE, true);
+            } else if visible && !(self.state.hide_in_fullscreen && self.state.fullscreen_active)
             {
                 platform::ensure_overlay_topmost(WINDOW_TITLE, false);
             }
@@ -2973,9 +2848,6 @@ impl IslandApp {
             self.tab_swipe_accum = 0.0;
             self.tab_swipe_drag_consumed = false;
         }
-        if self.guide_browser.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.close_game_guide_browser();
-        }
 
         if self.effective_idle_mode() == IdleDisplayMode::Clock {
             let s = self.config.scale;
@@ -3286,8 +3158,6 @@ impl IslandApp {
                 focus_requested: &mut self.settings_focus_requested,
                 tab: &mut self.settings_tab,
                 config: &mut self.config,
-                todos: &mut self.todos,
-                new_todo_input: &mut self.new_todo_input,
                 calendar_url_input: &mut self.calendar_url_input,
                 calendar_events: &self.calendar_events,
                 calendar_status: &self.calendar_status,
@@ -4439,9 +4309,6 @@ impl IslandApp {
         if next == effective_current {
             return;
         }
-        if next != IslandTab::GameGuide {
-            self.close_game_guide_browser();
-        }
         self.volume_popup_open = false;
         self.lyrics_volume_popup_open = false;
         self.controls_modal = None;
@@ -4873,50 +4740,16 @@ impl IslandApp {
                 if gear_resp.clicked() {
                     self.open_settings(SettingsTab::Appearance, ctx);
                 }
-                // The docked browser covers the tab body, so its Close control has to live in
-                // the header strip that stays above the browser window.
-                if self.guide_browser.is_some() {
-                    let close_sz = Vec2::new(50.0 * s, 20.0 * s);
-                    let close_rect = Rect::from_center_size(
-                        Pos2::new(
-                            gear_rect.left() - 6.0 * s - close_sz.x * 0.5,
-                            hdr_rect.center().y,
-                        ),
-                        close_sz,
-                    );
-                    let close_resp = ui
-                        .interact(
-                            close_rect,
-                            ui.scope_id().with("hdr_guide_close_btn"),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Close docked browser tab");
-                    ui.painter()
-                        .rect_filled(close_rect, CornerRadius::same(6), accent);
-                    ui.painter().text(
-                        close_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "Close",
-                        ui_bold_font(9.0 * s),
-                        contrast_fg(accent),
-                    );
-                    if close_resp.clicked() {
-                        self.close_game_guide_browser();
-                    }
-                }
                 ui.add_space(if is_music_card { 2.0 * s } else { 4.0 * s });
 
                 match self.active_tab {
                     IslandTab::Overview => self.render_overview_tab(ui, now),
                     IslandTab::Notifications => self.render_notifications_tab(ui, ctx, now),
                     IslandTab::Music => self.render_music_tab(ui, ctx, now),
-                    IslandTab::Todo => self.render_todo_tab(ui),
                     IslandTab::Calendar => self.render_calendar_tab(ui),
                     IslandTab::Pomodoro => self.render_pomodoro_tab(ui, now),
                     IslandTab::Controls => self.render_controls_tab(ui),
                     IslandTab::Screenshot => self.render_holder_tab(ui, ctx),
-                    IslandTab::GameGuide => self.render_game_guide_tab(ui, ctx),
                     IslandTab::Discord => self.render_discord_tab(ui, ctx),
                     IslandTab::System => self.render_system_tab(ui, ctx),
                     IslandTab::Battery => self.render_battery_tab(ui, ctx),
@@ -5959,16 +5792,12 @@ impl IslandApp {
         #[derive(Clone, Copy)]
         enum BottomItem {
             Notifications,
-            Todo,
             Pomodoro,
             System,
             Battery,
         }
         let mut items = vec![BottomItem::Notifications];
-        if self.config.show_todo {
-            items.push(BottomItem::Todo);
-        }
-        if self.config.show_pomodoro && self.config.show_calendar {
+        if self.config.show_pomodoro {
             items.push(BottomItem::Pomodoro);
         }
         items.push(BottomItem::System);
@@ -5988,7 +5817,6 @@ impl IslandApp {
             );
             let target = match item {
                 BottomItem::Notifications => IslandTab::Notifications,
-                BottomItem::Todo => IslandTab::Todo,
                 BottomItem::Pomodoro => IslandTab::Pomodoro,
                 BottomItem::System => IslandTab::System,
                 BottomItem::Battery => IslandTab::Battery,
@@ -6020,22 +5848,6 @@ impl IslandApp {
                             count.to_string(),
                             latest,
                             count > 0,
-                        )
-                    }
-                    BottomItem::Todo => {
-                        let pending = self.todos.pending_count();
-                        let total = self.todos.items.len();
-                        let done = total.saturating_sub(pending);
-                        (
-                            IconKind::TodoCheck,
-                            "Tasks",
-                            format!("{pending}"),
-                            if total == 0 {
-                                "No tasks".to_owned()
-                            } else {
-                                format!("{done}/{total} done")
-                            },
-                            pending > 0,
                         )
                     }
                     BottomItem::Pomodoro => (
@@ -8085,88 +7897,6 @@ impl IslandApp {
         changed
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn capture_action_row(
-        ui: &mut egui::Ui,
-        id: &str,
-        w: f32,
-        h: f32,
-        icon: IconKind,
-        title: &str,
-        subtitle: &str,
-        active: bool,
-        accent: Color32,
-        text_col: Color32,
-        muted: Color32,
-        is_light: bool,
-        s: f32,
-    ) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-        let fill = if active {
-            scale_color_alpha(accent, if resp.hovered() { 0.28 } else { 0.20 })
-        } else if resp.hovered() {
-            surface_tint(is_light, 22)
-        } else {
-            surface_tint(is_light, 12)
-        };
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same((10.0 * s).round() as u8), fill);
-        let badge_c = Pos2::new(rect.left() + 19.0 * s, rect.center().y);
-        ui.painter().circle_filled(
-            badge_c,
-            11.0 * s,
-            if active {
-                accent
-            } else {
-                surface_tint(is_light, 22)
-            },
-        );
-        paint_icon(
-            ui.painter(),
-            Rect::from_center_size(badge_c, Vec2::splat(12.0 * s)),
-            icon,
-            if active {
-                contrast_fg(accent)
-            } else {
-                text_col
-            },
-        );
-        let clip = ui.painter().with_clip_rect(rect);
-        let title_left = rect.left() + 36.0 * s;
-        let max_text_w = (rect.right() - title_left - 6.0 * s).max(20.0);
-        let t_font = ui_bold_font(10.3 * s);
-        let s_font = FontId::proportional(8.8 * s);
-        let clip_t = truncate_with_ellipsis(title, |t| {
-            clip.layout_no_wrap(t.to_owned(), t_font.clone(), text_col)
-                .size()
-                .x
-                <= max_text_w
-        });
-        let clip_s = truncate_with_ellipsis(subtitle, |t| {
-            clip.layout_no_wrap(t.to_owned(), s_font.clone(), muted)
-                .size()
-                .x
-                <= max_text_w
-        });
-        clip.text(
-            Pos2::new(title_left, rect.center().y - 6.0 * s),
-            Align2::LEFT_CENTER,
-            clip_t,
-            t_font,
-            text_col,
-        );
-        clip.text(
-            Pos2::new(title_left, rect.center().y + 6.5 * s),
-            Align2::LEFT_CENTER,
-            clip_s,
-            s_font,
-            if active { text_col } else { muted },
-        );
-        let _ = id;
-        resp.clicked()
-    }
-
     fn holder_preview(text: &str) -> String {
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if flat.chars().count() > 46 {
@@ -8306,234 +8036,6 @@ impl IslandApp {
         {
             self.holder_items.remove(i);
         }
-    }
-
-    fn render_screenshot_tab(&mut self, ui: &mut egui::Ui) {
-        let s = self.config.scale;
-        let accent = self.effective_accent();
-        let text_col = self.text_color32();
-        let muted = self.muted_color32();
-        let is_light = self.is_light_surface();
-        let snap = self.controls.clone();
-        let tx = self.channels.controls_cmd_tx.clone().unwrap_or_else(|| {
-            let (tx, _rx) = mpsc::channel();
-            tx
-        });
-        let rec_red = Color32::from_rgb(226, 68, 76);
-
-        let avail = ui.available_size();
-        let gap = 10.0 * s;
-        let left_w = ((avail.x - gap) * 0.46).clamp(146.0 * s, 188.0 * s);
-        let right_w = (avail.x - left_w - gap).max(150.0 * s);
-        let status_h = 16.0 * s;
-        let body_h = (avail.y - status_h - 4.0 * s).max(106.0 * s);
-        let row_h = ((body_h - 22.0 * s) * 0.5).clamp(38.0 * s, 46.0 * s);
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, body_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    ui.label(
-                        RichText::new("Capture")
-                            .font(ui_bold_font(10.2 * s))
-                            .color(muted),
-                    );
-                    ui.add_space(4.0 * s);
-                    if Self::capture_action_row(
-                        ui,
-                        "cap_area",
-                        left_w,
-                        row_h,
-                        IconKind::Crop,
-                        "Capture Area",
-                        "Select custom region",
-                        true,
-                        accent,
-                        text_col,
-                        muted,
-                        is_light,
-                        s,
-                    ) {
-                        self.screenshot_hide_until =
-                            Some(Instant::now() + Duration::from_millis(1200));
-                        self.state.set_hovered(false, Instant::now());
-                        let _ = tx.send(ControlsCommand::CaptureArea);
-                        ui.ctx().request_repaint();
-                    }
-                    ui.add_space(6.0 * s);
-                    if Self::capture_action_row(
-                        ui,
-                        "cap_full",
-                        left_w,
-                        row_h,
-                        IconKind::Monitor,
-                        "Full Screen",
-                        "Instant desktop PNG",
-                        false,
-                        accent,
-                        text_col,
-                        muted,
-                        is_light,
-                        s,
-                    ) {
-                        self.screenshot_hide_until =
-                            Some(Instant::now() + Duration::from_millis(700));
-                        self.state.set_hovered(false, Instant::now());
-                        let _ = tx.send(ControlsCommand::CaptureFullscreen);
-                        ui.ctx().request_repaint();
-                    }
-                },
-            );
-
-            ui.add_space(gap);
-
-            ui.allocate_ui_with_layout(
-                Vec2::new(right_w, body_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0 * s;
-                        ui.label(
-                            RichText::new("Recorder")
-                                .font(ui_bold_font(10.2 * s))
-                                .color(if snap.recording { rec_red } else { muted }),
-                        );
-                        if snap.recording {
-                            let (dr, _) =
-                                ui.allocate_exact_size(Vec2::splat(7.0 * s), Sense::hover());
-                            ui.painter().circle_filled(dr.center(), 3.2 * s, rec_red);
-                        }
-                    });
-                    ui.add_space(4.0 * s);
-
-                    let half_w = ((right_w - 6.0 * s) * 0.5).max(66.0 * s);
-                    if snap.recording {
-                        if Self::capture_action_row(
-                            ui,
-                            "rec_stop",
-                            right_w,
-                            row_h,
-                            IconKind::Stop,
-                            "Stop Recording",
-                            if snap.recording_area {
-                                "Capturing selection..."
-                            } else {
-                                "Capturing screen..."
-                            },
-                            true,
-                            rec_red,
-                            text_col,
-                            muted,
-                            is_light,
-                            s,
-                        ) {
-                            let _ = tx.send(ControlsCommand::StopRecording);
-                        }
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0 * s;
-                            if Self::capture_action_row(
-                                ui,
-                                "rec_area",
-                                half_w,
-                                row_h,
-                                IconKind::Crop,
-                                "Rec Area",
-                                "Region",
-                                false,
-                                rec_red,
-                                text_col,
-                                muted,
-                                is_light,
-                                s,
-                            ) {
-                                self.screenshot_hide_until =
-                                    Some(Instant::now() + Duration::from_millis(1200));
-                                self.state.set_hovered(false, Instant::now());
-                                let _ = tx.send(ControlsCommand::StartRecording { area: true });
-                                ui.ctx().request_repaint();
-                            }
-                            if Self::capture_action_row(
-                                ui,
-                                "rec_full",
-                                half_w,
-                                row_h,
-                                IconKind::Record,
-                                "Rec Screen",
-                                "Full MP4",
-                                false,
-                                rec_red,
-                                text_col,
-                                muted,
-                                is_light,
-                                s,
-                            ) {
-                                self.screenshot_hide_until =
-                                    Some(Instant::now() + Duration::from_millis(450));
-                                self.state.set_hovered(false, Instant::now());
-                                let _ = tx.send(ControlsCommand::StartRecording { area: false });
-                                ui.ctx().request_repaint();
-                            }
-                        });
-                    }
-
-                    ui.add_space(6.0 * s);
-                    let tog_h = (row_h - 4.0 * s).max(32.0 * s);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0 * s;
-                        if Self::capture_action_row(
-                            ui,
-                            "rec_mic",
-                            half_w,
-                            tog_h,
-                            IconKind::Microphone,
-                            if snap.record_mic { "Mic On" } else { "Mic Off" },
-                            "Input audio",
-                            snap.record_mic,
-                            accent,
-                            text_col,
-                            muted,
-                            is_light,
-                            s,
-                        ) {
-                            let _ = tx.send(ControlsCommand::SetRecordMic(!snap.record_mic));
-                        }
-                        if Self::capture_action_row(
-                            ui,
-                            "rec_sys",
-                            half_w,
-                            tog_h,
-                            IconKind::Volume,
-                            if snap.record_output {
-                                "System On"
-                            } else {
-                                "System Off"
-                            },
-                            "Loopback",
-                            snap.record_output,
-                            accent,
-                            text_col,
-                            muted,
-                            is_light,
-                            s,
-                        ) {
-                            let _ = tx.send(ControlsCommand::SetRecordOutput(!snap.record_output));
-                        }
-                    });
-                },
-            );
-        });
-
-        ui.add_space(4.0 * s);
-        let note = snap
-            .status_message
-            .as_deref()
-            .unwrap_or("Saves to Pictures/Screenshots");
-        ui.add(egui::Label::new(RichText::new(note).color(muted).size(9.3 * s)).truncate());
     }
 
     fn render_discord_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -9606,971 +9108,6 @@ impl IslandApp {
         }
     }
 
-    fn trigger_valorant_search(&mut self, ctx: &egui::Context) {
-        self.guide_val_query_id = self.guide_val_query_id.wrapping_add(1);
-        let qid = self.guide_val_query_id;
-        let source = self.guide_val_source;
-        let agent = self.guide_val_agent.clone();
-        let map = self.guide_val_map.clone();
-        let query = self.guide_val_query.clone();
-        self.guide_val_picker = None;
-        self.guide_val_loading = true;
-        self.guide_val_error = None;
-        self.guide_val_fallback_url =
-            Some(build_valorant_fallback_url(source, &agent, &map, &query));
-        let wake_ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
-        spawn_valorant_search(
-            qid,
-            source,
-            agent,
-            map,
-            query,
-            self.guide_val_tx.clone(),
-            wake,
-        );
-    }
-
-    fn paint_genshin_teyvat_minimap(
-        &mut self,
-        ui: &mut egui::Ui,
-        size: Vec2,
-        is_light: bool,
-        accent: Color32,
-        s: f32,
-    ) -> Option<String> {
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-        let resp = resp
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Click a Teyvat region · Double-click to open interactive map");
-        let p = ui.painter().with_clip_rect(rect);
-        let rad = CornerRadius::same((9.0 * s).round() as u8);
-        let ocean_bg = if is_light {
-            Color32::from_rgb(206, 224, 240)
-        } else {
-            Color32::from_rgb(16, 28, 44)
-        };
-        let land_col = if is_light {
-            Color32::from_rgba_unmultiplied(128, 174, 152, 160)
-        } else {
-            Color32::from_rgba_unmultiplied(44, 78, 76, 175)
-        };
-        let grid_col = if is_light {
-            Color32::from_rgba_unmultiplied(80, 120, 160, 40)
-        } else {
-            Color32::from_rgba_unmultiplied(110, 168, 220, 26)
-        };
-        p.rect_filled(rect, rad, ocean_bg);
-
-        let pt = |nx: f32, ny: f32| {
-            Pos2::new(
-                rect.left() + nx * rect.width(),
-                rect.top() + ny * rect.height(),
-            )
-        };
-
-        // Subtle tactical map grid lines.
-        for step in [0.25_f32, 0.5, 0.75] {
-            p.line_segment([pt(step, 0.04), pt(step, 0.96)], Stroke::new(1.0, grid_col));
-            p.line_segment([pt(0.04, step), pt(0.96, step)], Stroke::new(1.0, grid_col));
-        }
-
-        // Stylized Teyvat continent landmasses (zero bitmap memory).
-        let west_mainland = vec![
-            pt(0.09, 0.48),
-            pt(0.24, 0.27),
-            pt(0.45, 0.24),
-            pt(0.49, 0.44),
-            pt(0.47, 0.70),
-            pt(0.28, 0.72),
-            pt(0.11, 0.64),
-        ];
-        let east_mainland = vec![
-            pt(0.46, 0.30),
-            pt(0.68, 0.14),
-            pt(0.87, 0.18),
-            pt(0.84, 0.46),
-            pt(0.68, 0.69),
-            pt(0.49, 0.73),
-        ];
-        let inazuma_archipelago = vec![
-            pt(0.76, 0.73),
-            pt(0.91, 0.71),
-            pt(0.94, 0.91),
-            pt(0.80, 0.93),
-        ];
-        for poly in [west_mainland, east_mainland, inazuma_archipelago] {
-            p.add(Shape::convex_polygon(poly, land_col, Stroke::NONE));
-        }
-
-        let hover_pos = resp.hover_pos();
-        let click_pos = resp.interact_pointer_pos();
-        let mut clicked_idx: Option<usize> = None;
-        let mut best_click_d2 = f32::MAX;
-        for (idx, region) in GENSHIN_REGIONS.iter().enumerate() {
-            if idx == 0 {
-                continue;
-            }
-            let center = pt(region.map_pos.0, region.map_pos.1);
-            let selected = self.guide_genshin_region == idx;
-            let hovered = hover_pos.is_some_and(|hp| hp.distance_sq(center) <= (14.0 * s).powi(2));
-            let col = Color32::from_rgb(region.rgb[0], region.rgb[1], region.rgb[2]);
-
-            if selected {
-                p.circle_stroke(center, 9.5 * s, Stroke::new(1.5 * s, col));
-            } else if hovered {
-                p.circle_stroke(center, 7.5 * s, Stroke::new(1.0, Color32::WHITE));
-            }
-            p.circle_filled(center, if selected { 4.2 * s } else { 3.0 * s }, col);
-
-            if selected || hovered {
-                let lbl_pos = Pos2::new(
-                    center
-                        .x
-                        .clamp(rect.left() + 28.0 * s, rect.right() - 28.0 * s),
-                    (center.y - 12.0 * s).max(rect.top() + 8.0 * s),
-                );
-                p.text(
-                    lbl_pos,
-                    Align2::CENTER_CENTER,
-                    region.label,
-                    ui_bold_font(8.5 * s),
-                    if is_light {
-                        Color32::from_gray(24)
-                    } else {
-                        Color32::WHITE
-                    },
-                );
-            }
-
-            if resp.clicked()
-                && let Some(cp) = click_pos
-            {
-                let d2 = cp.distance_sq(center);
-                if d2 <= (18.0 * s).powi(2) && d2 < best_click_d2 {
-                    best_click_d2 = d2;
-                    clicked_idx = Some(idx);
-                }
-            }
-        }
-
-        // Top-left "All Teyvat" reset pill on the map canvas.
-        let all_rect = Rect::from_min_size(
-            Pos2::new(rect.left() + 6.0 * s, rect.top() + 5.0 * s),
-            Vec2::new(42.0 * s, 15.0 * s),
-        );
-        let all_selected = self.guide_genshin_region == 0;
-        p.rect_filled(
-            all_rect,
-            CornerRadius::same(4),
-            if all_selected {
-                accent
-            } else {
-                Color32::from_rgba_unmultiplied(15, 22, 34, 180)
-            },
-        );
-        p.text(
-            all_rect.center(),
-            Align2::CENTER_CENTER,
-            "Teyvat",
-            ui_bold_font(8.0 * s),
-            if all_selected {
-                contrast_fg(accent)
-            } else {
-                Color32::from_gray(230)
-            },
-        );
-
-        if resp.clicked() {
-            if let Some(cp) = click_pos
-                && all_rect.expand(4.0 * s).contains(cp)
-            {
-                self.guide_genshin_region = 0;
-                self.guide_genshin_status = None;
-            } else if let Some(idx) = clicked_idx {
-                self.guide_genshin_region = idx;
-                self.guide_genshin_status = None;
-            }
-        }
-        p.rect_stroke(
-            rect,
-            rad,
-            Stroke::new(1.0, surface_tint(is_light, 28)),
-            egui::StrokeKind::Inside,
-        );
-
-        if resp.double_clicked() {
-            Some(build_genshin_map_url(
-                self.guide_genshin_region,
-                &self.guide_genshin_marker_query,
-            ))
-        } else {
-            None
-        }
-    }
-
-    fn render_genshin_guide_tab(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        style: GuideThemeStyle,
-    ) {
-        let GuideThemeStyle {
-            accent,
-            text_col,
-            muted,
-            is_light,
-            s,
-        } = style;
-        let mut launch_embedded: Option<String> = None;
-        let mut launch_browser: Option<String> = None;
-        let mut copy_url: Option<String> = None;
-
-        let total_w = ui.available_width();
-        let map_w = (total_w * 0.37).clamp(146.0 * s, 174.0 * s);
-        let map_h = 148.0 * s;
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0 * s;
-            if let Some(url) =
-                self.paint_genshin_teyvat_minimap(ui, Vec2::new(map_w, map_h), is_light, accent, s)
-            {
-                launch_embedded = Some(url);
-            }
-
-            let right_w = ui.available_width().max(160.0 * s);
-            ui.allocate_ui_with_layout(
-                Vec2::new(right_w, map_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    let region =
-                        &GENSHIN_REGIONS[self.guide_genshin_region.min(GENSHIN_REGIONS.len() - 1)];
-                    let region_col = Color32::from_rgb(region.rgb[0], region.rgb[1], region.rgb[2]);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(region.label)
-                                .font(ui_bold_font(11.0 * s))
-                                .color(region_col),
-                        );
-                        ui.label(
-                            RichText::new("Interactive Map")
-                                .font(FontId::proportional(9.5 * s))
-                                .color(muted),
-                        );
-                    });
-
-                    ui.add_space(3.0 * s);
-                    let te_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.guide_genshin_marker_query)
-                            .desired_width(right_w - 6.0 * s)
-                            .hint_text("Marker filter (Anemoculus, Chest...)"),
-                    );
-                    if (te_resp.has_focus() || te_resp.lost_focus())
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    {
-                        launch_embedded = Some(build_genshin_map_url(
-                            self.guide_genshin_region,
-                            &self.guide_genshin_marker_query,
-                        ));
-                    }
-
-                    ui.add_space(4.0 * s);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(4.0 * s, 4.0 * s);
-                        for &(chip_lbl, chip_names) in GENSHIN_MARKER_CHIPS {
-                            let active = self.guide_genshin_marker_query.trim() == chip_names
-                                && !(chip_names.is_empty() && self.guide_genshin_region != 0);
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new(chip_lbl).size(8.8 * s).color(
-                                        if active {
-                                            contrast_fg(accent)
-                                        } else {
-                                            text_col
-                                        },
-                                    ))
-                                    .fill(if active {
-                                        accent
-                                    } else {
-                                        surface_tint(is_light, 16)
-                                    })
-                                    .corner_radius(CornerRadius::same(6))
-                                    .min_size(Vec2::new(0.0, 17.0 * s)),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.guide_genshin_marker_query = chip_names.to_owned();
-                                self.guide_genshin_status = None;
-                            }
-                        }
-                    });
-
-                    let current_url = build_genshin_map_url(
-                        self.guide_genshin_region,
-                        &self.guide_genshin_marker_query,
-                    );
-                    ui.add_space(5.0 * s);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&current_url)
-                                .font(FontId::monospace(8.2 * s))
-                                .color(muted),
-                        )
-                        .truncate(),
-                    );
-
-                    ui.add_space(5.0 * s);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0 * s;
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Open Embedded Map")
-                                        .font(ui_bold_font(9.5 * s))
-                                        .color(contrast_fg(accent)),
-                                )
-                                .fill(accent)
-                                .corner_radius(CornerRadius::same(7))
-                                .min_size(Vec2::new(110.0 * s, 22.0 * s)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text(
-                                "Open interactive AppSample map in a dedicated overlay window",
-                            )
-                            .clicked()
-                        {
-                            launch_embedded = Some(current_url.clone());
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Browser").size(9.0 * s).color(text_col),
-                                )
-                                .fill(surface_tint(is_light, 18))
-                                .corner_radius(CornerRadius::same(7))
-                                .min_size(Vec2::new(52.0 * s, 22.0 * s)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            launch_browser = Some(current_url.clone());
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new("Copy").size(9.0 * s).color(muted))
-                                    .fill(surface_tint(is_light, 14))
-                                    .corner_radius(CornerRadius::same(7))
-                                    .min_size(Vec2::new(38.0 * s, 22.0 * s)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            copy_url = Some(current_url);
-                        }
-                    });
-
-                    if let Some(status) = &self.guide_genshin_status {
-                        ui.add_space(2.0 * s);
-                        ui.label(RichText::new(status).size(8.5 * s).color(accent));
-                    }
-                },
-            );
-        });
-
-        if let Some(url) = launch_embedded {
-            self.open_game_guide_browser(&url, ctx);
-            self.guide_genshin_status = Some("Opened map in docked browser tab".to_owned());
-        } else if let Some(url) = launch_browser {
-            open_external_url(&url);
-            self.guide_genshin_status = Some("Opened in browser".to_owned());
-        } else if let Some(url) = copy_url {
-            ctx.copy_text(url);
-            self.guide_genshin_status = Some("URL copied to clipboard".to_owned());
-        }
-    }
-
-    fn render_valorant_guide_tab(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        style: GuideThemeStyle,
-    ) {
-        let GuideThemeStyle {
-            accent,
-            text_col,
-            muted,
-            is_light,
-            s,
-        } = style;
-        let mut trigger_search = false;
-        let mut open_app_url: Option<String> = None;
-        let mut open_ext_url: Option<String> = None;
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0 * s;
-            for src in [ValorantSearchSource::YouTube, ValorantSearchSource::Web] {
-                let active = self.guide_val_source == src;
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(src.label())
-                                .font(ui_bold_font(9.2 * s))
-                                .color(if active {
-                                    contrast_fg(accent)
-                                } else {
-                                    text_col
-                                }),
-                        )
-                        .fill(if active {
-                            accent
-                        } else {
-                            surface_tint(is_light, 16)
-                        })
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(Vec2::new(56.0 * s, 19.0 * s)),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                    && self.guide_val_source != src
-                {
-                    self.guide_val_source = src;
-                    if !self.guide_val_results.is_empty()
-                        || !self.guide_val_query.trim().is_empty()
-                        || self.guide_val_agent != VALORANT_AGENTS[0]
-                        || self.guide_val_map != VALORANT_MAPS[0]
-                    {
-                        trigger_search = true;
-                    }
-                }
-            }
-
-            ui.add_space(4.0 * s);
-            let agent_active = self.guide_val_picker == Some(ValorantFilterPicker::Agent);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(format!("{} ▾", self.guide_val_agent))
-                            .size(9.0 * s)
-                            .color(if agent_active {
-                                contrast_fg(accent)
-                            } else {
-                                text_col
-                            }),
-                    )
-                    .fill(if agent_active {
-                        accent
-                    } else {
-                        surface_tint(is_light, 16)
-                    })
-                    .corner_radius(CornerRadius::same(6))
-                    .min_size(Vec2::new(0.0, 19.0 * s)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.guide_val_picker = (!agent_active).then_some(ValorantFilterPicker::Agent);
-            }
-
-            let map_active = self.guide_val_picker == Some(ValorantFilterPicker::Map);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(format!("{} ▾", self.guide_val_map))
-                            .size(9.0 * s)
-                            .color(if map_active {
-                                contrast_fg(accent)
-                            } else {
-                                text_col
-                            }),
-                    )
-                    .fill(if map_active {
-                        accent
-                    } else {
-                        surface_tint(is_light, 16)
-                    })
-                    .corner_radius(CornerRadius::same(6))
-                    .min_size(Vec2::new(0.0, 19.0 * s)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.guide_val_picker = (!map_active).then_some(ValorantFilterPicker::Map);
-            }
-        });
-
-        ui.add_space(4.0 * s);
-        let avail_w = ui.available_width();
-        let search_btn_w = 54.0 * s;
-        let open_btn_w = 46.0 * s;
-        let input_w = (avail_w - search_btn_w - open_btn_w - 10.0 * s).max(120.0 * s);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0 * s;
-            let te_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.guide_val_query)
-                    .desired_width(input_w)
-                    .hint_text("Search lineup (e.g. A site post plant dart)..."),
-            );
-            if (te_resp.has_focus() || te_resp.lost_focus())
-                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-            {
-                trigger_search = true;
-            }
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Search")
-                            .font(ui_bold_font(9.2 * s))
-                            .color(contrast_fg(accent)),
-                    )
-                    .fill(accent)
-                    .corner_radius(CornerRadius::same(7))
-                    .min_size(Vec2::new(search_btn_w, 21.0 * s)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                trigger_search = true;
-            }
-            let direct_url = build_valorant_fallback_url(
-                self.guide_val_source,
-                &self.guide_val_agent,
-                &self.guide_val_map,
-                &self.guide_val_query,
-            );
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Web").size(9.0 * s).color(text_col))
-                        .fill(surface_tint(is_light, 16))
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(Vec2::new(open_btn_w, 21.0 * s)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Open search page in embedded window")
-                .clicked()
-            {
-                open_app_url = Some(direct_url);
-            }
-        });
-
-        ui.add_space(5.0 * s);
-        let body_h = 114.0 * s;
-        if let Some(picker) = self.guide_val_picker {
-            let options = match picker {
-                ValorantFilterPicker::Agent => VALORANT_AGENTS,
-                ValorantFilterPicker::Map => VALORANT_MAPS,
-            };
-            egui::Frame::NONE
-                .fill(surface_tint(is_light, 11))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::same((6.0 * s).round() as i8))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("val_picker_scroll")
-                        .max_height(body_h - 12.0 * s)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(4.0 * s, 4.0 * s);
-                                for &opt in options {
-                                    let selected = match picker {
-                                        ValorantFilterPicker::Agent => self.guide_val_agent == opt,
-                                        ValorantFilterPicker::Map => self.guide_val_map == opt,
-                                    };
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(opt).size(9.0 * s).color(
-                                                    if selected {
-                                                        contrast_fg(accent)
-                                                    } else {
-                                                        text_col
-                                                    },
-                                                ),
-                                            )
-                                            .fill(if selected {
-                                                accent
-                                            } else {
-                                                surface_tint(is_light, 18)
-                                            })
-                                            .corner_radius(CornerRadius::same(6))
-                                            .min_size(Vec2::new(0.0, 18.0 * s)),
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        match picker {
-                                            ValorantFilterPicker::Agent => {
-                                                self.guide_val_agent = opt.to_owned();
-                                            }
-                                            ValorantFilterPicker::Map => {
-                                                self.guide_val_map = opt.to_owned();
-                                            }
-                                        }
-                                        self.guide_val_picker = None;
-                                        trigger_search = true;
-                                    }
-                                }
-                            });
-                        });
-                });
-        } else if self.guide_val_loading {
-            ui.allocate_ui_with_layout(
-                Vec2::new(avail_w, body_h),
-                egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Searching {} lineups...",
-                            self.guide_val_source.label()
-                        ))
-                        .size(10.0 * s)
-                        .color(muted),
-                    );
-                },
-            );
-        } else if self.guide_val_results.is_empty() {
-            ui.allocate_ui_with_layout(
-                Vec2::new(avail_w, body_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    if let Some(err) = &self.guide_val_error {
-                        ui.label(
-                            RichText::new(err)
-                                .size(9.5 * s)
-                                .color(Color32::from_rgb(232, 132, 128)),
-                        );
-                        ui.add_space(4.0 * s);
-                    } else {
-                        ui.label(
-                            RichText::new(
-                                "Pick an Agent, Map, or type keywords to find YouTube or Web lineup guides.",
-                            )
-                            .size(9.5 * s)
-                            .color(muted),
-                        );
-                        ui.add_space(6.0 * s);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(5.0 * s, 5.0 * s);
-                        for (label, agent, map, query) in [
-                            ("Sova · Ascent A", "Sova", "Ascent", "A site recon"),
-                            ("Viper · Bind Post-Plant", "Viper", "Bind", "post plant snake bite"),
-                            ("Killjoy · Haven C", "Killjoy", "Haven", "C site setup"),
-                        ] {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(label).size(9.0 * s).color(text_col),
-                                    )
-                                    .fill(surface_tint(is_light, 16))
-                                    .corner_radius(CornerRadius::same(6))
-                                    .min_size(Vec2::new(0.0, 20.0 * s)),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.guide_val_agent = agent.to_owned();
-                                self.guide_val_map = map.to_owned();
-                                self.guide_val_query = query.to_owned();
-                                trigger_search = true;
-                            }
-                        }
-                    });
-                    if let Some(fallback) = self.guide_val_fallback_url.clone() {
-                        ui.add_space(6.0 * s);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(format!(
-                                        "Open {} Search Directly",
-                                        self.guide_val_source.label()
-                                    ))
-                                    .size(9.2 * s)
-                                    .color(accent),
-                                )
-                                .fill(surface_tint(is_light, 14))
-                                .corner_radius(CornerRadius::same(6)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            open_app_url = Some(fallback);
-                        }
-                    }
-                },
-            );
-        } else {
-            egui::ScrollArea::vertical()
-                .id_salt("val_guide_results_scroll")
-                .max_height(body_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for item in &self.guide_val_results {
-                        egui::Frame::NONE
-                            .fill(surface_tint(is_light, 11))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(egui::Margin::symmetric(
-                                (7.0 * s).round() as i8,
-                                (4.0 * s).round() as i8,
-                            ))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let text_w = (ui.available_width() - 78.0 * s).max(120.0 * s);
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(text_w, 26.0 * s),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&item.title)
-                                                        .font(ui_bold_font(9.5 * s))
-                                                        .color(text_col),
-                                                )
-                                                .truncate(),
-                                            );
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(format!(
-                                                        "{} · {}",
-                                                        item.source_label, item.subtitle
-                                                    ))
-                                                    .size(8.4 * s)
-                                                    .color(muted),
-                                                )
-                                                .truncate(),
-                                            );
-                                        },
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("↗")
-                                                            .size(9.0 * s)
-                                                            .color(muted),
-                                                    )
-                                                    .fill(surface_tint(is_light, 16))
-                                                    .corner_radius(CornerRadius::same(5))
-                                                    .min_size(Vec2::new(20.0 * s, 20.0 * s)),
-                                                )
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .on_hover_text("Open in browser")
-                                                .clicked()
-                                            {
-                                                open_ext_url = Some(item.url.clone());
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Open")
-                                                            .font(ui_bold_font(8.8 * s))
-                                                            .color(contrast_fg(accent)),
-                                                    )
-                                                    .fill(accent)
-                                                    .corner_radius(CornerRadius::same(5))
-                                                    .min_size(Vec2::new(40.0 * s, 20.0 * s)),
-                                                )
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                open_app_url = Some(item.url.clone());
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(3.0 * s);
-                    }
-                });
-        }
-
-        if trigger_search {
-            self.trigger_valorant_search(ctx);
-        }
-        if let Some(url) = open_app_url {
-            self.open_game_guide_browser(&url, ctx);
-        } else if let Some(url) = open_ext_url {
-            open_external_url(&url);
-        }
-    }
-
-    /// Docks the guide's Chromium `--app=` tab under the expanded card header so it reads as a
-    /// browser tab opened inside the Island. The card stays expanded while the tab is open.
-    fn open_game_guide_browser(&mut self, url: &str, ctx: &egui::Context) {
-        let s = self.config.scale;
-        let ppp = ctx.pixels_per_point().max(1.0);
-        let screen_w = ctx
-            .input(|i| i.viewport().monitor_size.map(|m| m.x))
-            .filter(|w| *w > 100.0)
-            .unwrap_or_else(|| platform::primary_monitor_logical_width(ppp));
-        let ear_w = self.notch_ear_width();
-        let card_w = self.config.expanded_width.max(468.0) * s + ear_w * 2.0;
-        let card_h = GUIDE_BROWSER_CARD_HEIGHT * s;
-        // Matches the expanded header row (2pt inset + 24pt row + 4pt gap) so the browser
-        // window starts exactly where the tab body begins instead of exposing a sliver.
-        let header_h = 30.0 * s;
-        let x = ((screen_w - card_w) * 0.5).max(0.0) + ear_w;
-        let y = self.effective_top_offset() + header_h;
-        let body_w = (card_w - ear_w * 2.0).max(1.0);
-        let body_h = (card_h - header_h).max(1.0);
-        let placement = GuideBrowserPlacement {
-            x_px: (x * ppp).round() as i32,
-            y_px: (y * ppp).round() as i32,
-            width_px: (body_w * ppp).round().max(1.0) as u32,
-            height_px: (body_h * ppp).round().max(1.0) as u32,
-            x_logical: x,
-            y_logical: y,
-            width_logical: body_w,
-            height_logical: body_h,
-        };
-        self.close_game_guide_browser();
-        self.guide_browser = open_embedded_app_window(url, Some(placement));
-        ctx.request_repaint();
-    }
-
-    fn close_game_guide_browser(&mut self) {
-        if let Some(session) = self.guide_browser.take() {
-            session.close();
-        }
-    }
-
-    fn render_game_guide_browser_tab(&mut self, ui: &mut egui::Ui, s: f32) {
-        let Some(url) = self.guide_browser.as_ref().map(|b| b.url().to_owned()) else {
-            return;
-        };
-        let accent = self.effective_accent();
-        let text_col = self.text_color32();
-        let muted = self.muted_color32();
-        let is_light = self.is_light_surface();
-        let mut close = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("◀").font(ui_bold_font(10.0 * s)).color(muted));
-            let short = url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"))
-                .unwrap_or(&url);
-            ui.add(egui::Label::new(RichText::new(short).size(8.8 * s).color(text_col)).truncate());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Close")
-                                .font(ui_bold_font(8.8 * s))
-                                .color(contrast_fg(accent)),
-                        )
-                        .fill(accent)
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(Vec2::new(0.0, 19.0 * s)),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    close = true;
-                }
-            });
-        });
-        ui.add_space(4.0 * s);
-        egui::Frame::NONE
-            .fill(surface_tint(is_light, 10))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric((10.0 * s) as i8, (10.0 * s) as i8))
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(4.0 * s);
-                    ui.label(
-                        RichText::new("Browser tab docked below this header")
-                            .font(ui_bold_font(10.0 * s))
-                            .color(text_col),
-                    );
-                    ui.add_space(2.0 * s);
-                    ui.label(
-                        RichText::new("Use the attached Chromium tab, then press Close to return.")
-                            .size(8.8 * s)
-                            .color(muted),
-                    );
-                    ui.add_space(4.0 * s);
-                });
-            });
-        if close {
-            self.close_game_guide_browser();
-        }
-    }
-
-    fn render_game_guide_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let accent = self.effective_accent();
-        let text_col = self.text_color32();
-        let muted = self.muted_color32();
-        let is_light = self.is_light_surface();
-        let s = self.config.scale;
-
-        if self.guide_browser.is_some() {
-            self.render_game_guide_browser_tab(ui, s);
-            return;
-        }
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0 * s;
-            for game in GameGuideGame::ALL {
-                let active = self.guide_game == game;
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(game.label())
-                                .font(ui_bold_font(9.8 * s))
-                                .color(if active {
-                                    contrast_fg(accent)
-                                } else {
-                                    text_col
-                                }),
-                        )
-                        .fill(if active {
-                            accent
-                        } else {
-                            surface_tint(is_light, 16)
-                        })
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(Vec2::new(0.0, 21.0 * s)),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.guide_game = game;
-                    self.guide_val_picker = None;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(self.guide_game.subtitle())
-                            .size(8.8 * s)
-                            .color(muted),
-                    )
-                    .truncate(),
-                );
-            });
-        });
-
-        let style = GuideThemeStyle {
-            accent,
-            text_col,
-            muted,
-            is_light,
-            s,
-        };
-        ui.add_space(5.0 * s);
-        match self.guide_game {
-            GameGuideGame::GenshinImpact => {
-                self.render_genshin_guide_tab(ui, ctx, style);
-            }
-            GameGuideGame::Valorant => {
-                self.render_valorant_guide_tab(ui, ctx, style);
-            }
-        }
-    }
-
     fn render_pomodoro_tab(&mut self, ui: &mut egui::Ui, now: Instant) {
         let accent = self.effective_accent();
         let text_col = self.text_color32();
@@ -11463,442 +10000,6 @@ impl IslandApp {
         }
         if retry_lyrics {
             self.request_lyrics_for_current();
-        }
-    }
-
-    fn render_todo_tab(&mut self, ui: &mut egui::Ui) {
-        let accent = self.effective_accent();
-        let text_col = self.text_color32();
-        let muted = self.muted_color32();
-        let is_light = self.is_light_surface();
-        let align = self.text_align();
-        let s = self.config.scale;
-
-        let total = self.todos.items.len();
-        let pending = self.todos.pending_count();
-        let done = total.saturating_sub(pending);
-
-        let mut add_task_req = false;
-        let mut clear_done_req = false;
-        let mut manage_req = false;
-        let mut toggle_id = None;
-        let mut remove_id = None;
-        let mut dirty = false;
-
-        let avail = ui.available_size();
-        let gap = 10.0 * s;
-        let left_w = ((avail.x - gap) * 0.42).clamp(168.0 * s, 206.0 * s);
-        let right_w = (avail.x - left_w - gap).max(150.0 * s);
-        let panel_h = avail.y.max(120.0 * s);
-        let card_rad = CornerRadius::same((11.0 * s).round() as u8);
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-
-            let (left_rect, _) = ui.allocate_exact_size(Vec2::new(left_w, panel_h), Sense::hover());
-            ui.painter()
-                .rect_filled(left_rect, card_rad, surface_tint(is_light, 11));
-            let mut l_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("todo_left_panel")
-                    .max_rect(left_rect.shrink2(Vec2::new(10.0 * s, 9.0 * s)))
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            l_ui.spacing_mut().button_padding = Vec2::new(5.0 * s, 3.0 * s);
-            l_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            let inner_lw = l_ui.available_width();
-
-            l_ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0 * s;
-                let ring_sz = 36.0 * s;
-                let (ring_r, _) = ui.allocate_exact_size(Vec2::splat(ring_sz), Sense::hover());
-                let frac = if total == 0 {
-                    0.0
-                } else {
-                    done as f32 / total as f32
-                };
-                Self::paint_donut(ui, ring_r.center(), 14.5 * s, 3.2 * s, frac, accent, None);
-                let pct = (frac * 100.0).round() as u8;
-                ui.painter().text(
-                    ring_r.center(),
-                    Align2::CENTER_CENTER,
-                    format!("{pct}%"),
-                    FontId::monospace(8.6 * s),
-                    text_col,
-                );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0 * s;
-                    ui.label(
-                        RichText::new(if pending == 0 && total > 0 {
-                            "All done".to_owned()
-                        } else {
-                            format!("{pending} left")
-                        })
-                        .font(ui_bold_font(12.2 * s))
-                        .color(text_col),
-                    );
-                    ui.label(
-                        RichText::new(format!("{done}/{total} done"))
-                            .font(FontId::monospace(9.5 * s))
-                            .color(muted),
-                    );
-                });
-            });
-
-            l_ui.add_space(7.0 * s);
-            l_ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0 * s;
-                let btn_w = 24.0 * s;
-                let input_w = (inner_lw - btn_w - 4.0 * s).max(76.0);
-                let te_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_todo_input)
-                        .desired_width(input_w)
-                        .hint_text("Add task..."),
-                );
-                if (te_resp.lost_focus() || te_resp.has_focus())
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && !self.new_todo_input.trim().is_empty()
-                {
-                    add_task_req = true;
-                }
-                let can_add = !self.new_todo_input.trim().is_empty();
-                if ui
-                    .add_enabled(
-                        can_add,
-                        egui::Button::new(
-                            RichText::new("+")
-                                .font(ui_bold_font(12.0 * s))
-                                .color(if can_add { contrast_fg(accent) } else { muted }),
-                        )
-                        .min_size(Vec2::new(btn_w, 22.0 * s))
-                        .fill(if can_add {
-                            accent
-                        } else {
-                            surface_tint(is_light, 14)
-                        })
-                        .corner_radius(CornerRadius::same(7)),
-                    )
-                    .on_hover_cursor(if can_add {
-                        CursorIcon::PointingHand
-                    } else {
-                        CursorIcon::Default
-                    })
-                    .on_hover_text("Add task")
-                    .clicked()
-                {
-                    add_task_req = true;
-                }
-            });
-
-            l_ui.add_space(6.0 * s);
-            let f_gap = 4.0 * s;
-            let f_w = ((inner_lw - f_gap * 2.0) / 3.0).max(36.0 * s);
-            l_ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = f_gap;
-                for (flt, label) in [
-                    (TodoFilter::All, "All"),
-                    (TodoFilter::Active, "Active"),
-                    (TodoFilter::Done, "Done"),
-                ] {
-                    let active = self.todo_filter == flt;
-                    let fill = if active {
-                        scale_color_alpha(accent, 0.22)
-                    } else {
-                        surface_tint(is_light, 14)
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(label)
-                                    .font(FontId::proportional(9.4 * s))
-                                    .color(if active {
-                                        readable_brand_color_for_bg(accent, is_light)
-                                    } else {
-                                        muted
-                                    }),
-                            )
-                            .fill(fill)
-                            .corner_radius(CornerRadius::same(7))
-                            .min_size(Vec2::new(f_w, 21.0 * s)),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.todo_filter = flt;
-                    }
-                }
-            });
-
-            l_ui.add_space(6.0 * s);
-            let b2_w = ((inner_lw - 5.0 * s) * 0.5).max(50.0 * s);
-            l_ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0 * s;
-                if ui
-                    .add_enabled(
-                        done > 0,
-                        egui::Button::new(
-                            RichText::new("Clear done")
-                                .font(FontId::proportional(9.4 * s))
-                                .color(if done > 0 { text_col } else { muted }),
-                        )
-                        .min_size(Vec2::new(b2_w, 22.0 * s))
-                        .fill(surface_tint(is_light, 14))
-                        .corner_radius(CornerRadius::same(7)),
-                    )
-                    .on_hover_cursor(if done > 0 {
-                        CursorIcon::PointingHand
-                    } else {
-                        CursorIcon::Default
-                    })
-                    .clicked()
-                {
-                    clear_done_req = true;
-                }
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Settings")
-                                .font(FontId::proportional(9.5 * s))
-                                .strong()
-                                .color(contrast_fg(accent)),
-                        )
-                        .min_size(Vec2::new(b2_w, 22.0 * s))
-                        .fill(accent)
-                        .corner_radius(CornerRadius::same(7)),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    manage_req = true;
-                }
-            });
-
-            ui.add_space(gap);
-
-            let (right_rect, _) =
-                ui.allocate_exact_size(Vec2::new(right_w, panel_h), Sense::hover());
-            ui.painter()
-                .rect_filled(right_rect, card_rad, surface_tint(is_light, 8));
-            let mut r_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("todo_right_deck")
-                    .max_rect(right_rect.shrink2(Vec2::new(8.0 * s, 8.0 * s)))
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-
-            let filtered: Vec<&crate::todo::TodoItem> = self
-                .todos
-                .items
-                .iter()
-                .filter(|item| match self.todo_filter {
-                    TodoFilter::All => true,
-                    TodoFilter::Active => !item.done,
-                    TodoFilter::Done => item.done,
-                })
-                .collect();
-
-            let list_h = r_ui.available_height().max(76.0 * s);
-            egui::ScrollArea::vertical()
-                .id_salt("todo_items_scroll")
-                .max_height(list_h)
-                .auto_shrink([false, false])
-                .show(&mut r_ui, |ui| {
-                    if filtered.is_empty() {
-                        let msg = if self.todos.items.is_empty() {
-                            "No tasks yet"
-                        } else {
-                            "No matching tasks"
-                        };
-                        let sub = if self.todos.items.is_empty() {
-                            "Type in Quick add on the left to create a task"
-                        } else {
-                            "Switch filter or add a new task"
-                        };
-                        egui::Frame::new()
-                            .fill(surface_tint(is_light, 8))
-                            .corner_radius(CornerRadius::same(9))
-                            .inner_margin(egui::Margin::symmetric(12, 22))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.vertical_centered(|ui| {
-                                    let (ic_r, _) = ui
-                                        .allocate_exact_size(Vec2::splat(22.0 * s), Sense::hover());
-                                    paint_icon(ui.painter(), ic_r, IconKind::TodoCheck, muted);
-                                    ui.add_space(4.0 * s);
-                                    ui.label(
-                                        RichText::new(msg)
-                                            .font(ui_bold_font(11.2 * s))
-                                            .color(text_col),
-                                    );
-                                    ui.label(
-                                        RichText::new(sub)
-                                            .font(FontId::proportional(9.5 * s))
-                                            .color(muted),
-                                    );
-                                });
-                            });
-                        return;
-                    }
-
-                    let row_w = ui.available_width().max(110.0 * s);
-                    for (row_idx, item) in filtered.iter().enumerate() {
-                        let row_h = 28.0 * s;
-                        let (card_rect, row_resp) =
-                            ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
-                        let hovered = row_resp.hovered();
-                        let row_cr = CornerRadius::same(8);
-                        let row_bg = if item.done {
-                            surface_tint(is_light, if hovered { 14 } else { 8 })
-                        } else {
-                            surface_tint(is_light, if hovered { 22 } else { 14 })
-                        };
-                        ui.painter().rect_filled(card_rect, row_cr, row_bg);
-
-                        let chk_rect = Rect::from_center_size(
-                            Pos2::new(card_rect.left() + 14.0 * s, card_rect.center().y),
-                            Vec2::splat(14.0 * s),
-                        );
-                        let chk_resp = ui
-                            .interact(
-                                chk_rect.expand(4.0 * s),
-                                ui.scope_id().with(("todo_chk", item.id, row_idx)),
-                                Sense::click(),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand);
-                        let p = ui.painter();
-                        if item.done {
-                            p.circle_filled(chk_rect.center(), 6.5 * s, accent);
-                            let c = chk_rect.center();
-                            let st = Stroke::new(1.5, contrast_fg(accent));
-                            p.line_segment(
-                                [
-                                    Pos2::new(c.x - 2.8 * s, c.y + 0.3 * s),
-                                    Pos2::new(c.x - 0.5 * s, c.y + 2.5 * s),
-                                ],
-                                st,
-                            );
-                            p.line_segment(
-                                [
-                                    Pos2::new(c.x - 0.5 * s, c.y + 2.5 * s),
-                                    Pos2::new(c.x + 3.2 * s, c.y - 2.2 * s),
-                                ],
-                                st,
-                            );
-                        } else {
-                            let fill_col = if hovered || chk_resp.hovered() {
-                                Color32::from_rgba_unmultiplied(
-                                    accent.r(),
-                                    accent.g(),
-                                    accent.b(),
-                                    56,
-                                )
-                            } else {
-                                surface_tint(is_light, 26)
-                            };
-                            p.circle_filled(chk_rect.center(), 6.5 * s, fill_col);
-                        }
-
-                        let del_rect = Rect::from_center_size(
-                            Pos2::new(card_rect.right() - 14.0 * s, card_rect.center().y),
-                            Vec2::splat(18.0 * s),
-                        );
-                        let del_resp = ui
-                            .interact(
-                                del_rect.expand(2.0 * s),
-                                ui.scope_id().with(("todo_del", item.id, row_idx)),
-                                Sense::click(),
-                            )
-                            .on_hover_text("Remove task")
-                            .on_hover_cursor(CursorIcon::PointingHand);
-                        if del_resp.hovered() {
-                            ui.painter().circle_filled(
-                                del_rect.center(),
-                                8.0 * s,
-                                Color32::from_rgba_unmultiplied(210, 64, 72, 48),
-                            );
-                        }
-                        paint_icon(
-                            ui.painter(),
-                            del_rect.shrink(4.0 * s),
-                            IconKind::Close,
-                            if del_resp.hovered() {
-                                Color32::from_rgb(240, 128, 130)
-                            } else {
-                                muted
-                            },
-                        );
-
-                        let text_left = chk_rect.right() + 8.0 * s;
-                        let text_right = (del_rect.left() - 6.0 * s).max(text_left + 16.0);
-                        let text_w = text_right - text_left;
-                        let font = FontId::proportional(11.0 * s);
-                        let t_col = if item.done { muted } else { text_col };
-                        let shown = truncate_with_ellipsis(&item.text, |t| {
-                            ui.painter()
-                                .layout_no_wrap(t.to_owned(), font.clone(), t_col)
-                                .size()
-                                .x
-                                <= text_w
-                        });
-                        let mut job = LayoutJob::default();
-                        job.append(
-                            &shown,
-                            0.0,
-                            TextFormat {
-                                font_id: font,
-                                color: t_col,
-                                strikethrough: if item.done {
-                                    Stroke::new(1.0, muted)
-                                } else {
-                                    Stroke::NONE
-                                },
-                                ..Default::default()
-                            },
-                        );
-                        let gal = ui.painter().layout_job(job);
-                        let gx = aligned_galley_x(text_left, text_w, gal.size().x, align);
-                        let gy = card_rect.center().y - gal.size().y * 0.5;
-                        ui.painter()
-                            .with_clip_rect(Rect::from_min_max(
-                                Pos2::new(text_left, card_rect.top()),
-                                Pos2::new(text_right, card_rect.bottom()),
-                            ))
-                            .galley(Pos2::new(gx, gy), gal, Color32::TRANSPARENT);
-
-                        if del_resp.clicked() {
-                            remove_id = Some(item.id);
-                        } else if chk_resp.clicked() || row_resp.clicked() {
-                            toggle_id = Some(item.id);
-                        }
-                        ui.add_space(4.0 * s);
-                    }
-                });
-        });
-
-        if add_task_req {
-            let text = self.new_todo_input.trim().to_owned();
-            if self.todos.add(&text).is_some() {
-                self.new_todo_input.clear();
-                dirty = true;
-            }
-        }
-        if manage_req {
-            self.open_settings(SettingsTab::Todo, ui.ctx());
-        }
-        if clear_done_req {
-            self.todos.clear_done();
-            dirty = true;
-        }
-        if let Some(id) = toggle_id {
-            self.todos.toggle(id);
-            dirty = true;
-        }
-        if let Some(id) = remove_id {
-            self.todos.remove(id);
-            dirty = true;
-        }
-        if dirty && let Err(err) = self.todos.save() {
-            eprintln!("Failed to save todos: {err}");
         }
     }
 
@@ -16709,11 +14810,9 @@ mod tests {
         let cfg = Config {
             idle_display: IdleDisplayMode::Mascot,
             hide_in_fullscreen: true,
-            show_game_guide: true,
             ..Config::default()
         };
 
-        assert!(visible_tabs(&cfg).contains(&IslandTab::GameGuide));
         assert_eq!(IslandTab::Overview.idle_mode_override(), None);
         assert_eq!(
             IslandTab::Music.idle_mode_override(),
@@ -16739,9 +14838,7 @@ mod tests {
             IslandTab::Notifications,
             IslandTab::Controls,
             IslandTab::Screenshot,
-            IslandTab::Todo,
             IslandTab::Discord,
-            IslandTab::GameGuide,
         ] {
             assert_eq!(clock_tab.idle_mode_override(), Some(IdleDisplayMode::Clock));
         }

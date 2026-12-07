@@ -80,7 +80,6 @@ pub enum SettingsTab {
     Updates,
     System,
     Battery,
-    Todo,
     Calendar,
     About,
 }
@@ -95,7 +94,6 @@ impl SettingsTab {
             Self::Updates => "Updates",
             Self::System => "System",
             Self::Battery => "Battery",
-            Self::Todo => "Tasks",
             Self::Calendar => "Calendar",
             Self::About => "About",
         }
@@ -109,7 +107,6 @@ impl SettingsTab {
             Self::Updates => "GitHub release checks and automatic installs",
             Self::System => "OS startup and taskbar resource monitors",
             Self::Battery => "Power status and low-battery alerts",
-            Self::Todo => "Local checklist stored in todos.toml",
             Self::Calendar => "Secret .ics feed sync and upcoming schedule",
             Self::About => "Version info, release notes, runtime profile",
         }
@@ -123,13 +120,12 @@ impl SettingsTab {
             Self::Updates => IconKind::ArrowDown,
             Self::System => IconKind::Cpu,
             Self::Battery => IconKind::Battery,
-            Self::Todo => IconKind::TodoCheck,
             Self::Calendar => IconKind::Calendar,
             Self::About => IconKind::Info,
         }
     }
 
-    pub fn all() -> [Self; 9] {
+    pub fn all() -> [Self; 8] {
         [
             Self::Appearance,
             Self::Lyrics,
@@ -137,7 +133,6 @@ impl SettingsTab {
             Self::Updates,
             Self::System,
             Self::Battery,
-            Self::Todo,
             Self::Calendar,
             Self::About,
         ]

@@ -46,7 +46,6 @@ const LAYER_NAMESPACE: &str = "liebert-dynamic-island";
 
 enum SettingsIpcCmd {
     ConfigUpdated,
-    TodosUpdated,
     TestNotification,
     CalendarSetUrl(String),
     CalendarRefresh,
@@ -552,7 +551,6 @@ fn spawn_settings_ipc_listener(
                 for line in reader.lines().map_while(Result::ok) {
                     let cmd = match line.as_str() {
                         "config" => Some(SettingsIpcCmd::ConfigUpdated),
-                        "todos" => Some(SettingsIpcCmd::TodosUpdated),
                         "test_notif" => Some(SettingsIpcCmd::TestNotification),
                         "cal_refresh" => Some(SettingsIpcCmd::CalendarRefresh),
                         "check_update" => Some(SettingsIpcCmd::CheckUpdate),
@@ -785,9 +783,6 @@ pub fn try_run_layer_shell(
             match cmd {
                 SettingsIpcCmd::ConfigUpdated => {
                     app.apply_external_config(Config::load(), &egui_ctx);
-                }
-                SettingsIpcCmd::TodosUpdated => {
-                    app.reload_todos(&egui_ctx);
                 }
                 SettingsIpcCmd::TestNotification => {
                     app.trigger_test_notification(&egui_ctx);
