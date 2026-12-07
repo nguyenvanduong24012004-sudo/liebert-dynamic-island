@@ -994,7 +994,7 @@ fn run_layered_loop(
                 std::thread::sleep(Duration::from_millis(8));
             }
         } else {
-            let mut desired_timer_ms = (step.repaint_after.as_millis() as u32).clamp(16, 120);
+            let mut desired_timer_ms = (step.repaint_after.as_millis() as u32).clamp(16, 500);
             if wnd_state.pointer_dirty {
                 desired_timer_ms = desired_timer_ms.min(16);
             }
