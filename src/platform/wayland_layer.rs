@@ -34,7 +34,6 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, QueueHandle};
 
-use crate::calendar::{self, CalendarCommand};
 use crate::config::Config;
 use crate::lyrics;
 use crate::platform::{self, linux};
@@ -47,11 +46,6 @@ const LAYER_NAMESPACE: &str = "liebert-dynamic-island";
 enum SettingsIpcCmd {
     ConfigUpdated,
     TestNotification,
-    CalendarSetUrl(String),
-    CalendarRefresh,
-    CheckUpdate,
-    InstallUpdate,
-    QuitForUpdate,
 }
 
 struct WaylandState {
@@ -552,13 +546,7 @@ fn spawn_settings_ipc_listener(
                     let cmd = match line.as_str() {
                         "config" => Some(SettingsIpcCmd::ConfigUpdated),
                         "test_notif" => Some(SettingsIpcCmd::TestNotification),
-                        "cal_refresh" => Some(SettingsIpcCmd::CalendarRefresh),
-                        "check_update" => Some(SettingsIpcCmd::CheckUpdate),
-                        "install_update" => Some(SettingsIpcCmd::InstallUpdate),
-                        "quit_for_update" => Some(SettingsIpcCmd::QuitForUpdate),
-                        other => other
-                            .strip_prefix("cal_url:")
-                            .map(|url| SettingsIpcCmd::CalendarSetUrl(url.to_owned())),
+                        _ => None,
                     };
                     if let Some(cmd) = cmd {
                         let _ = tx.send(cmd);
@@ -716,7 +704,6 @@ pub fn try_run_layer_shell(
     let (event_tx, event_rx) = mpsc::channel();
     let (lyrics_req_tx, lyrics_req_rx) = mpsc::channel();
     let (media_cmd_tx, media_cmd_rx) = mpsc::channel();
-    let (calendar_cmd_tx, calendar_cmd_rx) = mpsc::channel();
     let (sysmon_cmd_tx, sysmon_cmd_rx) = mpsc::channel();
 
     let wake_ping = ping.clone();
@@ -726,12 +713,6 @@ pub fn try_run_layer_shell(
     platform::spawn_media_listener(event_tx.clone(), media_cmd_rx, wake.clone());
     platform::spawn_fullscreen_watcher(event_tx.clone(), wake.clone());
     lyrics::spawn_lyrics_worker(lyrics_req_rx, event_tx.clone(), wake.clone());
-    calendar::spawn_calendar_worker(
-        config.google_calendar_ics_url.clone(),
-        calendar_cmd_rx,
-        event_tx.clone(),
-        wake.clone(),
-    );
     crate::sysmon::spawn_sysmon_worker(
         sysmon_cmd_rx,
         config.taskbar_monitor_enabled
@@ -754,7 +735,6 @@ pub fn try_run_layer_shell(
             event_rx,
             lyrics_req_tx,
             media_cmd_tx,
-            calendar_cmd_tx,
             ui_ctrl_rx: None,
             daemon_tx: None,
             sysmon_cmd_tx: Some(sysmon_cmd_tx),
@@ -778,7 +758,6 @@ pub fn try_run_layer_shell(
     let mut recreate_backoff = Duration::from_millis(120);
 
     loop {
-        let mut quit_for_update = false;
         while let Ok(cmd) = settings_rx.try_recv() {
             match cmd {
                 SettingsIpcCmd::ConfigUpdated => {
@@ -787,26 +766,8 @@ pub fn try_run_layer_shell(
                 SettingsIpcCmd::TestNotification => {
                     app.trigger_test_notification(&egui_ctx);
                 }
-                SettingsIpcCmd::CalendarSetUrl(url) => {
-                    app.send_calendar_command(CalendarCommand::SetUrl(url));
-                }
-                SettingsIpcCmd::CalendarRefresh => {
-                    app.send_calendar_command(CalendarCommand::Refresh);
-                }
-                SettingsIpcCmd::CheckUpdate => {
-                    app.trigger_update_check(&egui_ctx, true);
-                }
-                SettingsIpcCmd::InstallUpdate => {
-                    app.trigger_update_install(&egui_ctx);
-                }
-                SettingsIpcCmd::QuitForUpdate => {
-                    quit_for_update = true;
-                }
             }
             wl_state.needs_redraw = true;
-        }
-        if quit_for_update {
-            break;
         }
 
         let step = app.step_logic(

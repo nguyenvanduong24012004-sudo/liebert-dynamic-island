@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::calendar::{CalendarCommand, CalendarEvent};
 use crate::config::Config;
 use crate::lyrics::{LyricLine, LyricsData, LyricsRequest, PlainLyricLine};
 use crate::platform::{AlbumArt, FullscreenState, MediaCommand, MediaTrack, RepeatMode};
@@ -129,8 +128,6 @@ pub struct DaemonSnapshot {
     pub media: Option<IpcMediaTrack>,
     pub lyrics: IpcLyricsData,
     pub lyrics_key: Option<(String, String)>,
-    pub calendar_events: Vec<CalendarEvent>,
-    pub calendar_status: String,
     pub fullscreen: FullscreenState,
     pub open_settings: bool,
     pub test_notification: bool,
@@ -150,7 +147,6 @@ pub enum DaemonToUi {
         title: String,
         lyrics: IpcLyricsData,
     },
-    CalendarUpdated(Result<Vec<CalendarEvent>, String>),
     ConfigUpdated(Config),
     SetPaused(bool),
     OpenSettings,
@@ -162,7 +158,6 @@ pub enum DaemonToUi {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UiToDaemon {
     MediaCommand(MediaCommand),
-    CalendarCommand(CalendarCommand),
     LyricsRequest(LyricsRequest),
     ConfigSaved(Config),
     DismissNotification,
@@ -204,8 +199,6 @@ mod tests {
             media: None,
             lyrics: IpcLyricsData::NotFound,
             lyrics_key: None,
-            calendar_events: Vec::new(),
-            calendar_status: "Idle".to_owned(),
             fullscreen: FullscreenState::default(),
             open_settings: true,
             test_notification: false,

@@ -3,7 +3,6 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::calendar_types::CalendarEvent;
 use crate::lyrics::LyricsData;
 use crate::state::{ListenerStatus, NotificationItem};
 
@@ -487,7 +486,6 @@ pub enum PlatformEvent {
         title: String,
         lyrics: LyricsData,
     },
-    CalendarUpdated(Result<Vec<CalendarEvent>, String>),
     #[cfg_attr(not(windows), allow(dead_code))]
     SystemMetrics(crate::sysmon::SystemMetrics),
 }

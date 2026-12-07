@@ -77,10 +77,8 @@ pub enum SettingsTab {
     Appearance,
     Lyrics,
     Features,
-    Updates,
     System,
     Battery,
-    Calendar,
     About,
 }
 
@@ -91,10 +89,8 @@ impl SettingsTab {
             Self::Appearance => "Display",
             Self::Lyrics => "Lyrics",
             Self::Features => "Features",
-            Self::Updates => "Updates",
             Self::System => "System",
             Self::Battery => "Battery",
-            Self::Calendar => "Calendar",
             Self::About => "About",
         }
     }
@@ -103,11 +99,9 @@ impl SettingsTab {
         match self {
             Self::Appearance => "Layout, theme presets, mascot, clock",
             Self::Lyrics => "Media sync, karaoke styling, translation",
-            Self::Features => "Notifications, fullscreen hiding, Discord, timer",
-            Self::Updates => "GitHub release checks and automatic installs",
+            Self::Features => "Notifications, fullscreen hiding, timer",
             Self::System => "OS startup and taskbar resource monitors",
             Self::Battery => "Power status and low-battery alerts",
-            Self::Calendar => "Secret .ics feed sync and upcoming schedule",
             Self::About => "Version info, release notes, runtime profile",
         }
     }
@@ -117,23 +111,19 @@ impl SettingsTab {
             Self::Appearance => IconKind::Monitor,
             Self::Lyrics => IconKind::MusicNote,
             Self::Features => IconKind::Sliders,
-            Self::Updates => IconKind::ArrowDown,
             Self::System => IconKind::Cpu,
             Self::Battery => IconKind::Battery,
-            Self::Calendar => IconKind::Calendar,
             Self::About => IconKind::Info,
         }
     }
 
-    pub fn all() -> [Self; 8] {
+    pub fn all() -> [Self; 6] {
         [
             Self::Appearance,
             Self::Lyrics,
             Self::Features,
-            Self::Updates,
             Self::System,
             Self::Battery,
-            Self::Calendar,
             Self::About,
         ]
     }
@@ -187,7 +177,6 @@ pub enum IconKind {
     Monitor,
     Record,
     Stop,
-    Discord,
     Headphones,
     Refresh,
     Gamepad,
@@ -1423,68 +1412,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
                     color,
                 );
             }
-        }
-        IconKind::Discord => {
-            // Gamepad / Clyde hood silhouette: top ear bumps + arched visor + lower grip flares.
-            let crown_r = CornerRadius::same((s * 0.14).round().max(2.0) as u8);
-            painter.rect_filled(
-                Rect::from_center_size(
-                    Pos2::new(c.x - s * 0.16, c.y - s * 0.14),
-                    Vec2::new(s * 0.26, s * 0.24),
-                ),
-                crown_r,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_center_size(
-                    Pos2::new(c.x + s * 0.16, c.y - s * 0.14),
-                    Vec2::new(s * 0.26, s * 0.24),
-                ),
-                crown_r,
-                color,
-            );
-            let visor = Rect::from_center_size(
-                Pos2::new(c.x, c.y + s * 0.01),
-                Vec2::new(s * 0.78, s * 0.44),
-            );
-            painter.rect_filled(visor, CornerRadius::same((s * 0.20).round() as u8), color);
-            for side in [-1.0f32, 1.0f32] {
-                painter.add(Shape::convex_polygon(
-                    vec![
-                        Pos2::new(c.x + side * s * 0.10, c.y + s * 0.14),
-                        Pos2::new(c.x + side * s * 0.37, c.y + s * 0.08),
-                        Pos2::new(c.x + side * s * 0.33, c.y + s * 0.29),
-                        Pos2::new(c.x + side * s * 0.17, c.y + s * 0.30),
-                    ],
-                    color,
-                    Stroke::NONE,
-                ));
-            }
-            let luma = 0.299 * f32::from(color.r())
-                + 0.587 * f32::from(color.g())
-                + 0.114 * f32::from(color.b());
-            let eye_bg = if luma > 130.0 {
-                Color32::from_rgb(20, 22, 32)
-            } else {
-                Color32::from_rgb(244, 246, 250)
-            };
-            let eye_r = CornerRadius::same((s * 0.07).ceil().max(2.0) as u8);
-            painter.rect_filled(
-                Rect::from_center_size(
-                    Pos2::new(c.x - s * 0.16, c.y + s * 0.02),
-                    Vec2::new(s * 0.13, s * 0.17),
-                ),
-                eye_r,
-                eye_bg,
-            );
-            painter.rect_filled(
-                Rect::from_center_size(
-                    Pos2::new(c.x + s * 0.16, c.y + s * 0.02),
-                    Vec2::new(s * 0.13, s * 0.17),
-                ),
-                eye_r,
-                eye_bg,
-            );
         }
         IconKind::Headphones => {
             let band_c = Pos2::new(c.x, c.y + s * 0.04);

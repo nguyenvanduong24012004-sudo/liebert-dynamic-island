@@ -9,9 +9,10 @@ pub enum IdleDisplayMode {
     #[default]
     Auto,
     Mascot,
+    // Older configs may still say "NextEvent" (calendar mode, now removed): show the clock.
+    #[serde(alias = "NextEvent")]
     Clock,
     Lyrics,
-    NextEvent,
     Pomodoro,
     System,
     Battery,
@@ -20,12 +21,11 @@ pub enum IdleDisplayMode {
 }
 
 impl IdleDisplayMode {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Auto,
         Self::Mascot,
         Self::Clock,
         Self::Lyrics,
-        Self::NextEvent,
         Self::Pomodoro,
         Self::System,
         Self::Battery,
@@ -39,7 +39,6 @@ impl IdleDisplayMode {
             Self::Mascot => "Mascot (Eye Tracking)",
             Self::Clock => "Clock",
             Self::Lyrics => "Lyrics / Now Playing",
-            Self::NextEvent => "Next Calendar Event",
             Self::Pomodoro => "Pomodoro Timer",
             Self::System => "System & FPS Monitor",
             Self::Battery => "Battery",
@@ -355,7 +354,6 @@ pub struct Config {
     pub text_align: TextAlign,
     pub show_notifications: bool,
     pub notification_sound: bool,
-    pub auto_update: bool,
     pub show_lyrics: bool,
     pub lyric_layout: LyricLayout,
     pub lyrics_black_background: bool,
@@ -374,14 +372,12 @@ pub struct Config {
     pub translate_lyrics: bool,
     pub lyric_translate_lang: String,
     pub lyric_offset_ms: i64,
-    pub show_calendar: bool,
     pub show_pomodoro: bool,
     pub show_battery: bool,
     pub start_with_os: bool,
     pub pomodoro_focus_mins: u64,
     pub pomodoro_short_break_mins: u64,
     pub pomodoro_long_break_mins: u64,
-    pub google_calendar_ics_url: String,
     pub taskbar_monitor_enabled: bool,
     pub taskbar_show_cpu: bool,
     pub taskbar_show_ram: bool,
@@ -394,18 +390,6 @@ pub struct Config {
     pub battery_low_alerts: bool,
     pub battery_warn_pct: u8,
     pub battery_critical_pct: u8,
-    pub discord_client_id: String,
-    pub discord_client_secret: String,
-    pub discord_redirect_uri: String,
-    pub discord_access_token: String,
-    pub discord_username: String,
-    pub discord_auto_link: bool,
-    pub show_discord_tab: bool,
-    pub google_oauth_client_id: String,
-    pub google_oauth_client_secret: String,
-    pub google_oauth_redirect_uri: String,
-    pub google_oauth_refresh_token: String,
-    pub google_oauth_email: String,
 }
 
 impl Default for Config {
@@ -447,21 +431,8 @@ impl Default for Config {
             corner_radius: 22,
             font_name: String::new(),
             text_align: TextAlign::Left,
-            discord_client_id: String::new(),
-            discord_client_secret: String::new(),
-            discord_redirect_uri: "http://127.0.0.1:17420/callback".to_owned(),
-            discord_access_token: String::new(),
-            discord_username: String::new(),
-            discord_auto_link: true,
-            show_discord_tab: true,
-            google_oauth_client_id: String::new(),
-            google_oauth_client_secret: String::new(),
-            google_oauth_redirect_uri: String::new(),
-            google_oauth_refresh_token: String::new(),
-            google_oauth_email: String::new(),
             show_notifications: true,
             notification_sound: true,
-            auto_update: true,
             show_lyrics: true,
             lyric_layout: LyricLayout::Default,
             lyrics_black_background: false,
@@ -479,14 +450,12 @@ impl Default for Config {
             translate_lyrics: true,
             lyric_translate_lang: "id".to_owned(),
             lyric_offset_ms: 0,
-            show_calendar: true,
             show_pomodoro: true,
             show_battery: true,
             start_with_os: false,
             pomodoro_focus_mins: 25,
             pomodoro_short_break_mins: 5,
             pomodoro_long_break_mins: 15,
-            google_calendar_ics_url: String::new(),
             taskbar_monitor_enabled: true,
             taskbar_show_cpu: true,
             taskbar_show_ram: true,
@@ -1074,9 +1043,7 @@ impl Config {
     /// Lite build: features that are switched off for good, whatever the config file says.
     fn lite(mut self) -> Self {
         self.show_lyrics = false;
-        self.show_calendar = false;
         self.show_idle_mascot = false;
-        self.show_discord_tab = false;
         self
     }
 
@@ -1209,8 +1176,8 @@ mod tests {
         assert_eq!(IdlePillIcon::ALL.len(), 18);
         assert_eq!(cfg.background_material, BackgroundMaterial::Solid);
         assert_eq!(cfg.clock_timezone, "Local");
-        assert!(cfg.show_notifications && cfg.show_lyrics && cfg.show_calendar);
-        assert!(cfg.notification_sound && cfg.auto_update);
+        assert!(cfg.show_notifications && cfg.show_lyrics);
+        assert!(cfg.notification_sound);
         assert_eq!(cfg.hover_delay_ms, 200);
         assert_eq!(cfg.tab_switch_delay_ms, 120);
         assert!(cfg.dynamic_album_color && cfg.show_pill_translation);
@@ -1225,9 +1192,6 @@ mod tests {
         assert!(cfg.system_pill_show_fps_in_games);
         assert!(!cfg.fullscreen_keep_visible_in_games);
         assert!(cfg.fullscreen_excluded_apps.is_empty());
-        assert!(cfg.discord_auto_link);
-        assert_eq!(cfg.discord_redirect_uri, "http://127.0.0.1:17420/callback");
-        assert!(cfg.google_oauth_redirect_uri.is_empty());
         assert_eq!(cfg.slider_shape, SliderShape::Pixel);
         assert_eq!(SliderShape::ALL.len(), 16);
         assert!(cfg.karaoke_lyrics && cfg.romaji_lyrics && cfg.translate_lyrics);
@@ -1272,9 +1236,6 @@ mod tests {
             hover_delay_ms: 450,
             tab_switch_delay_ms: 180,
             notification_sound: false,
-            auto_update: false,
-            google_calendar_ics_url: "https://calendar.google.com/calendar/ical/test/basic.ics"
-                .to_owned(),
             ..Config::default()
         };
         cfg.apply_preset("amoled");

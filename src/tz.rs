@@ -1,4 +1,4 @@
-use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
+use chrono::FixedOffset;
 
 fn known_zone(tz_name: &str) -> Option<(i32, &'static str)> {
     match tz_name.trim() {
@@ -208,28 +208,6 @@ pub fn is_valid_timezone(tz_name: &str) -> bool {
         }
     }
     false
-}
-
-pub fn naive_local_to_utc_ts(ndt: NaiveDateTime, tz_name: &str) -> Option<i64> {
-    let approx = ndt.and_utc().timestamp();
-    if let Some((off, _)) = resolve_timezone_at(tz_name, approx) {
-        return Some(approx - i64::from(off.local_minus_utc()));
-    }
-    Local
-        .from_local_datetime(&ndt)
-        .earliest()
-        .map(|dt| dt.timestamp())
-}
-
-pub fn utc_to_tz_naive(utc_ts: i64, tz_name: &str) -> NaiveDateTime {
-    if let Some((off, _)) = resolve_timezone_at(tz_name, utc_ts)
-        && let Some(dt) = DateTime::from_timestamp(utc_ts, 0)
-    {
-        return dt.with_timezone(&off).naive_local();
-    }
-    DateTime::from_timestamp(utc_ts, 0)
-        .map(|dt| dt.with_timezone(&Local).naive_local())
-        .unwrap_or_else(|| Local::now().naive_local())
 }
 
 #[cfg(test)]

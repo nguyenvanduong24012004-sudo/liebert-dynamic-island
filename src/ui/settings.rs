@@ -1,6 +1,6 @@
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense, Stroke,
@@ -8,17 +8,12 @@ use egui::{
 };
 
 use crate::battery::{format_remaining, read_battery};
-use crate::calendar::{GOOGLE_SUGGESTED_REDIRECT_URI, run_google_oauth_flow};
-use crate::calendar_types::{
-    CalendarCommand, CalendarEvent, format_countdown, format_local_time, upcoming_events,
-};
 use crate::clock_light::{format_clock, is_valid_timezone};
 use crate::config::{
     BackgroundMaterial, COMMON_TIMEZONES, Config, IdleDisplayMode, IdlePillIcon, KaraokeAnimation,
     KaraokeLyricMode, LyricLayout, SliderShape, TRANSLATE_LANGUAGES, TaskbarFormat,
     TaskbarPosition, TextAlign, ThemeMode,
 };
-use crate::discord::{DISCORD_DEFAULT_REDIRECT_URI, run_discord_oauth_browser};
 use crate::platform::light::{self as platform_light, InstalledFont};
 pub use crate::ui::icons::SETTINGS_WINDOW_TITLE;
 use crate::ui::icons::{
@@ -26,10 +21,6 @@ use crate::ui::icons::{
     paint_mascot,
 };
 use crate::ui::paint_slider_shape;
-use crate::updater::{
-    UpdateCheckOutcome, UpdateInstallAction, UpdateInstallPhase, UpdateInstallProgress,
-    UpdateReleaseInfo, UpdateWorkerMsg, open_release_url, spawn_update_check, spawn_update_install,
-};
 
 const EMBEDDED_CHANGELOG_MD: &str = include_str!("../../CHANGELOG.md");
 
@@ -329,169 +320,11 @@ fn parse_changelog_markdown(md: &str) -> Vec<ChangelogRelease> {
     releases
 }
 
-pub(crate) struct UpdateUiState {
-    tx: mpsc::Sender<UpdateWorkerMsg>,
-    rx: mpsc::Receiver<UpdateWorkerMsg>,
-    checking: bool,
-    installing: bool,
-    status: String,
-    available: Option<UpdateReleaseInfo>,
-    progress: Option<UpdateInstallProgress>,
-}
-
-impl Default for UpdateUiState {
-    fn default() -> Self {
-        let (tx, rx) = mpsc::channel();
-        Self {
-            tx,
-            rx,
-            checking: false,
-            installing: false,
-            status: concat!("Installed v", env!("CARGO_PKG_VERSION")).to_owned(),
-            available: None,
-            progress: None,
-        }
-    }
-}
-
-impl UpdateUiState {
-    fn poll(&mut self) {
-        while let Ok(msg) = self.rx.try_recv() {
-            match msg {
-                UpdateWorkerMsg::Checked(outcome) => {
-                    self.checking = false;
-                    match outcome {
-                        UpdateCheckOutcome::UpToDate { latest_version } => {
-                            self.available = None;
-                            self.status = format!("Up to date (v{latest_version})");
-                        }
-                        UpdateCheckOutcome::UpdateAvailable(info) => {
-                            self.status = format!("Update available: v{}", info.version);
-                            self.available = Some(info);
-                        }
-                        UpdateCheckOutcome::Error(err) => {
-                            self.status = format!("Check failed: {err}");
-                        }
-                    }
-                }
-                UpdateWorkerMsg::InstallProgress(progress) => {
-                    self.progress = Some(progress);
-                    self.status = progress.status_text();
-                }
-                UpdateWorkerMsg::InstallFinished(res) => {
-                    self.installing = false;
-                    self.progress = None;
-                    match res {
-                        Ok(UpdateInstallAction::RelaunchedAndShouldExit(msg)) => {
-                            self.status = msg;
-                            std::process::exit(0);
-                        }
-                        Ok(UpdateInstallAction::DownloadedOrOpened(msg)) => {
-                            self.status = msg;
-                        }
-                        Err(err) => {
-                            self.status = format!("Update error: {err}");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn start_check(&mut self, ctx: &egui::Context) {
-        if self.checking || self.installing {
-            return;
-        }
-        self.checking = true;
-        self.status = "Checking GitHub Releases...".to_owned();
-        let wake_ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
-        spawn_update_check(
-            env!("CARGO_PKG_VERSION"),
-            std::time::Duration::ZERO,
-            self.tx.clone(),
-            wake,
-        );
-    }
-
-    fn start_install(&mut self, ctx: &egui::Context) {
-        if self.installing {
-            return;
-        }
-        let Some(info) = self.available.clone() else {
-            return;
-        };
-        self.installing = true;
-        self.progress = Some(UpdateInstallProgress::downloading(
-            0,
-            info.asset.as_ref().map_or(0, |asset| asset.size),
-        ));
-        self.status = format!("Downloading v{}...", info.version);
-        let wake_ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
-        spawn_update_install(info, self.tx.clone(), wake);
-    }
-}
-
-type OAuthRx = mpsc::Receiver<Result<(String, Option<String>), String>>;
-
-#[derive(Default)]
-pub(in crate::ui) struct OAuthBrowserState {
-    in_flight: bool,
-    status: String,
-    rx: Option<OAuthRx>,
-}
-
-impl OAuthBrowserState {
-    fn start(
-        &mut self,
-        ctx: &egui::Context,
-        thread_name: &str,
-        pending_msg: &str,
-        job: impl FnOnce() -> Result<(String, Option<String>), String> + Send + 'static,
-    ) {
-        if self.in_flight {
-            return;
-        }
-        self.in_flight = true;
-        self.status = pending_msg.to_owned();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        let wake = ctx.clone();
-        let _ = std::thread::Builder::new()
-            .name(thread_name.to_owned())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let res = job();
-                let _ = tx.send(res);
-                wake.request_repaint();
-            });
-    }
-
-    fn poll(&mut self, on_ok: impl FnOnce(String, Option<String>) -> String) {
-        let Some(rx) = &self.rx else {
-            return;
-        };
-        if let Ok(res) = rx.try_recv() {
-            self.in_flight = false;
-            self.rx = None;
-            match res {
-                Ok((tok, label)) => self.status = on_ok(tok, label),
-                Err(err) => self.status = err,
-            }
-        }
-    }
-}
-
 pub struct SettingsWindowState<'a> {
     pub open: &'a mut bool,
     pub focus_requested: &'a mut bool,
     pub tab: &'a mut SettingsTab,
     pub config: &'a mut Config,
-    pub calendar_url_input: &'a mut String,
-    pub calendar_events: &'a [CalendarEvent],
-    pub calendar_status: &'a str,
-    pub calendar_cmd_tx: &'a mpsc::Sender<CalendarCommand>,
     pub config_dirty: &'a mut bool,
     pub test_notification_requested: &'a mut bool,
     pub installed_fonts: &'a mut Option<Vec<InstalledFont>>,
@@ -503,18 +336,11 @@ struct DeferredSettingsState {
     focus_requested: bool,
     tab: SettingsTab,
     config: Config,
-    calendar_url_input: String,
-    calendar_events: Vec<CalendarEvent>,
-    calendar_status: String,
-    calendar_cmd_tx: mpsc::Sender<CalendarCommand>,
     installed_fonts: Option<Vec<InstalledFont>>,
     font_search: String,
-    update_ui: UpdateUiState,
     about_changelogs: AboutChangelogState,
     excluded_app_input: String,
     running_apps: Option<Vec<String>>,
-    discord_oauth: OAuthBrowserState,
-    google_oauth: OAuthBrowserState,
     dirty_from_ui: bool,
     config_dirty_out: bool,
     test_notif_out: bool,
@@ -975,24 +801,13 @@ fn paint_settings_pill_bar(
 pub(crate) struct SettingsBodyState<'a> {
     pub tab: &'a mut SettingsTab,
     pub config: &'a mut Config,
-    pub calendar_url_input: &'a mut String,
-    pub calendar_events: &'a [CalendarEvent],
-    pub calendar_status: &'a str,
-    pub calendar_cmd_tx: Option<&'a mpsc::Sender<CalendarCommand>>,
     pub config_dirty: &'a mut bool,
     pub test_notification_requested: &'a mut bool,
-    pub calendar_set_url_requested: &'a mut Option<String>,
-    pub calendar_refresh_requested: &'a mut bool,
-    pub check_update_requested: &'a mut bool,
-    pub install_update_requested: &'a mut bool,
-    pub update_ui: &'a UpdateUiState,
     pub about_changelogs: &'a mut AboutChangelogState,
     pub installed_fonts: &'a mut Option<Vec<InstalledFont>>,
     pub font_search: &'a mut String,
     pub excluded_app_input: &'a mut String,
     pub running_apps: &'a mut Option<Vec<String>>,
-    pub discord_oauth: &'a mut OAuthBrowserState,
-    pub google_oauth: &'a mut OAuthBrowserState,
 }
 
 fn render_settings_page_header(ui: &mut egui::Ui, st: &mut SettingsBodyState<'_>) {
@@ -1039,15 +854,6 @@ fn render_active_settings_tab_scroll(ui: &mut egui::Ui, st: &mut SettingsBodySta
                 st.test_notification_requested,
                 st.excluded_app_input,
                 st.running_apps,
-                st.discord_oauth,
-            ),
-            SettingsTab::Updates => render_updates_tab(
-                ui,
-                st.config,
-                st.config_dirty,
-                st.check_update_requested,
-                st.install_update_requested,
-                st.update_ui,
             ),
             SettingsTab::System => {
                 render_system_tab(ui, st.config, st.config_dirty);
@@ -1055,7 +861,6 @@ fn render_active_settings_tab_scroll(ui: &mut egui::Ui, st: &mut SettingsBodySta
             SettingsTab::Battery => {
                 render_battery_tab(ui, st.config, st.config_dirty);
             }
-            SettingsTab::Calendar => render_calendar_tab(ui, st),
             SettingsTab::About => render_about_tab(ui, st.config, st.about_changelogs),
         });
 }
@@ -1268,7 +1073,6 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                 *st.focus_requested = ds.focus_requested;
                 *st.tab = ds.tab;
                 *st.config = ds.config.clone();
-                *st.calendar_url_input = ds.calendar_url_input.clone();
                 *st.installed_fonts = ds.installed_fonts.clone();
                 *st.font_search = ds.font_search.clone();
                 if ds.config_dirty_out {
@@ -1289,14 +1093,6 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
             ds.focus_requested = *st.focus_requested;
             ds.tab = *st.tab;
             ds.config = st.config.clone();
-            ds.calendar_url_input = st.calendar_url_input.clone();
-            if ds.calendar_status != st.calendar_status
-                || ds.calendar_events.len() != st.calendar_events.len()
-            {
-                ds.calendar_events = st.calendar_events.to_vec();
-                ds.calendar_status = st.calendar_status.to_owned();
-            }
-            ds.calendar_cmd_tx = st.calendar_cmd_tx.clone();
             if ds.installed_fonts.is_none() && st.installed_fonts.is_some() {
                 ds.installed_fonts = st.installed_fonts.clone();
             }
@@ -1310,18 +1106,11 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                 focus_requested: *st.focus_requested,
                 tab: *st.tab,
                 config: st.config.clone(),
-                calendar_url_input: st.calendar_url_input.clone(),
-                calendar_events: st.calendar_events.to_vec(),
-                calendar_status: st.calendar_status.to_owned(),
-                calendar_cmd_tx: st.calendar_cmd_tx.clone(),
                 installed_fonts: st.installed_fonts.clone(),
                 font_search: st.font_search.clone(),
-                update_ui: UpdateUiState::default(),
                 about_changelogs: AboutChangelogState::default(),
                 excluded_app_input: String::new(),
                 running_apps: None,
-                discord_oauth: OAuthBrowserState::default(),
-                google_oauth: OAuthBrowserState::default(),
                 dirty_from_ui: false,
                 config_dirty_out: false,
                 test_notif_out: false,
@@ -1374,36 +1163,8 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
 
             let mut local_config_dirty = false;
             let mut local_test_notif = false;
-            let mut cal_refresh_req = false;
-            let mut check_update_requested = false;
-            let mut install_update_requested = false;
             let prev_tab = ds.tab;
-            let prev_cal_url = ds.calendar_url_input.clone();
             let prev_font_search = ds.font_search.clone();
-
-            ds.update_ui.poll();
-            let ds_cfg = &mut ds.config;
-            ds.discord_oauth.poll(|tok, user| {
-                ds_cfg.discord_access_token = tok;
-                ds_cfg.discord_username = user.unwrap_or_default();
-                local_config_dirty = true;
-                if ds_cfg.discord_username.is_empty() {
-                    "Logged in cleanly".to_owned()
-                } else {
-                    format!("Logged in as @{}", ds_cfg.discord_username)
-                }
-            });
-            ds.google_oauth.poll(|refresh_tok, email| {
-                ds_cfg.google_oauth_refresh_token = refresh_tok;
-                ds_cfg.google_oauth_email = email.unwrap_or_default();
-                local_config_dirty = true;
-                cal_refresh_req = true;
-                if ds_cfg.google_oauth_email.is_empty() {
-                    "Google Calendar connected".to_owned()
-                } else {
-                    format!("Connected as {}", ds_cfg.google_oauth_email)
-                }
-            });
 
             egui::CentralPanel::default()
                 .frame(panel_frame)
@@ -1414,43 +1175,21 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                         &mut SettingsBodyState {
                             tab: &mut ds.tab,
                             config: &mut ds.config,
-                            calendar_url_input: &mut ds.calendar_url_input,
-                            calendar_events: &ds.calendar_events,
-                            calendar_status: &ds.calendar_status,
-                            calendar_cmd_tx: Some(&ds.calendar_cmd_tx),
                             config_dirty: &mut local_config_dirty,
                             test_notification_requested: &mut local_test_notif,
-                            calendar_set_url_requested: &mut None,
-                            calendar_refresh_requested: &mut cal_refresh_req,
-                            check_update_requested: &mut check_update_requested,
-                            install_update_requested: &mut install_update_requested,
-                            update_ui: &ds.update_ui,
                             about_changelogs: &mut ds.about_changelogs,
                             installed_fonts: &mut ds.installed_fonts,
                             font_search: &mut ds.font_search,
                             excluded_app_input: &mut ds.excluded_app_input,
                             running_apps: &mut ds.running_apps,
-                            discord_oauth: &mut ds.discord_oauth,
-                            google_oauth: &mut ds.google_oauth,
                         },
                     );
                 });
 
-            if cal_refresh_req {
-                let _ = ds.config.save();
-                let _ = ds.calendar_cmd_tx.send(CalendarCommand::Refresh);
-            }
-            if check_update_requested {
-                ds.update_ui.start_check(ui.ctx());
-            }
-            if install_update_requested {
-                ds.update_ui.start_install(ui.ctx());
-            }
 
             if local_config_dirty
                 || local_test_notif
                 || ds.tab != prev_tab
-                || ds.calendar_url_input != prev_cal_url
                 || ds.font_search != prev_font_search
             {
                 ds.config_dirty_out |= local_config_dirty;
@@ -1471,38 +1210,29 @@ pub enum SettingsIpcTarget {
 pub struct StandaloneSettingsApp {
     tab: SettingsTab,
     pub config: Config,
-    calendar_url_input: String,
     installed_fonts: Option<Vec<InstalledFont>>,
     font_search: String,
     applied_font_name: String,
     ipc_target: Option<SettingsIpcTarget>,
-    update_ui: UpdateUiState,
     about_changelogs: AboutChangelogState,
     excluded_app_input: String,
     running_apps: Option<Vec<String>>,
-    discord_oauth: OAuthBrowserState,
-    google_oauth: OAuthBrowserState,
 }
 
 impl StandaloneSettingsApp {
     pub fn new(ipc_target: Option<SettingsIpcTarget>) -> Self {
         let config = Config::load();
-        let calendar_url_input = config.google_calendar_ics_url.clone();
         let applied_font_name = config.font_name.clone();
         Self {
             tab: SettingsTab::Appearance,
             config,
-            calendar_url_input,
             installed_fonts: None,
             font_search: String::new(),
             applied_font_name,
             ipc_target,
-            update_ui: UpdateUiState::default(),
             about_changelogs: AboutChangelogState::default(),
             excluded_app_input: String::new(),
             running_apps: None,
-            discord_oauth: OAuthBrowserState::default(),
-            google_oauth: OAuthBrowserState::default(),
         }
     }
 
@@ -1546,41 +1276,6 @@ impl StandaloneSettingsApp {
 
         let mut config_dirty = false;
         let mut test_notif = false;
-        let mut cal_set_url = None;
-        let mut cal_refresh = false;
-        let mut check_update_requested = false;
-        let mut install_update_requested = false;
-        self.update_ui.poll();
-        {
-            let cfg = &mut self.config;
-            self.discord_oauth.poll(|tok, user| {
-                cfg.discord_access_token = tok;
-                cfg.discord_username = user.unwrap_or_default();
-                config_dirty = true;
-                if cfg.discord_username.is_empty() {
-                    "Logged in cleanly".to_owned()
-                } else {
-                    format!("Logged in as @{}", cfg.discord_username)
-                }
-            });
-            self.google_oauth.poll(|refresh_tok, email| {
-                cfg.google_oauth_refresh_token = refresh_tok;
-                cfg.google_oauth_email = email.unwrap_or_default();
-                config_dirty = true;
-                cal_refresh = true;
-                if cfg.google_oauth_email.is_empty() {
-                    "Google Calendar connected".to_owned()
-                } else {
-                    format!("Connected as {}", cfg.google_oauth_email)
-                }
-            });
-        }
-        let cal_status = if self.config.google_calendar_ics_url.is_empty() {
-            "Not configured"
-        } else {
-            "Configured (synced in overlay)"
-        };
-
         egui::CentralPanel::default()
             .frame(panel_frame)
             .show(ui, |ui| {
@@ -1589,24 +1284,13 @@ impl StandaloneSettingsApp {
                     &mut SettingsBodyState {
                         tab: &mut self.tab,
                         config: &mut self.config,
-                        calendar_url_input: &mut self.calendar_url_input,
-                        calendar_events: &[],
-                        calendar_status: cal_status,
-                        calendar_cmd_tx: None,
                         config_dirty: &mut config_dirty,
                         test_notification_requested: &mut test_notif,
-                        calendar_set_url_requested: &mut cal_set_url,
-                        calendar_refresh_requested: &mut cal_refresh,
-                        check_update_requested: &mut check_update_requested,
-                        install_update_requested: &mut install_update_requested,
-                        update_ui: &self.update_ui,
                         about_changelogs: &mut self.about_changelogs,
                         installed_fonts: &mut self.installed_fonts,
                         font_search: &mut self.font_search,
                         excluded_app_input: &mut self.excluded_app_input,
                         running_apps: &mut self.running_apps,
-                        discord_oauth: &mut self.discord_oauth,
-                        google_oauth: &mut self.google_oauth,
                     },
                 );
             });
@@ -1627,22 +1311,6 @@ impl StandaloneSettingsApp {
         }
         if test_notif {
             self.notify("test_notif");
-        }
-        if let Some(url) = cal_set_url {
-            self.notify(&format!("cal_url:{url}"));
-        }
-        if cal_refresh {
-            self.notify("cal_refresh");
-        }
-        if check_update_requested {
-            self.update_ui.start_check(ui.ctx());
-            self.notify("check_update");
-        }
-        if install_update_requested {
-            if self.ipc_target.is_some() {
-                self.notify("quit_for_update");
-            }
-            self.update_ui.start_install(ui.ctx());
         }
     }
 }
@@ -2693,7 +2361,6 @@ fn render_features_tab(
     test_notification_requested: &mut bool,
     excluded_app_input: &mut String,
     running_apps: &mut Option<Vec<String>>,
-    discord_oauth: &mut OAuthBrowserState,
 ) {
     let mut changed = false;
     let accent = config.accent_color;
@@ -2884,152 +2551,8 @@ fn render_features_tab(
             None,
             accent,
         );
-        changed |= setting_toggle_row(ui, &mut config.show_calendar, "Calendar tab", None, accent);
         changed |= setting_toggle_row(ui, &mut config.show_pomodoro, "Timer tab", None, accent);
     });
-
-    ui.add_space(SP_3);
-
-    let discord_badge = if !config.discord_access_token.trim().is_empty() {
-        if config.discord_username.is_empty() {
-            "Logged in".to_owned()
-        } else {
-            format!("Linked @{}", config.discord_username)
-        }
-    } else {
-        "Not signed in".to_owned()
-    };
-    let discord_badge_col = if config.discord_access_token.trim().is_empty() {
-        pal.muted
-    } else {
-        accent_col
-    };
-    settings_section(
-        ui,
-        "Discord Voice & OAuth",
-        Some((&discord_badge, discord_badge_col)),
-        |ui| {
-            changed |= setting_toggle_row(
-                ui,
-                &mut config.show_discord_tab,
-                "Show Discord voice tab",
-                Some("Manage Discord voice channels, mic/deafen, and live speakers"),
-                accent,
-            );
-            changed |= setting_toggle_row_new(
-                ui,
-                &mut config.discord_auto_link,
-                "Auto-link Discord desktop client",
-                Some("Automatically connect via discord-ipc when Discord is running"),
-                accent,
-            );
-            setting_row(ui, "Application Client ID", None, |ui| {
-                changed |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut config.discord_client_id)
-                            .hint_text("Client ID from Discord Developer Portal")
-                            .desired_width(210.0),
-                    )
-                    .changed();
-            });
-            setting_row(
-                ui,
-                "Client Secret (optional)",
-                Some("Only needed for non-PKCE confidential apps"),
-                |ui| {
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut config.discord_client_secret)
-                                .password(true)
-                                .hint_text("Optional client secret")
-                                .desired_width(210.0),
-                        )
-                        .changed();
-                },
-            );
-            setting_row_new(
-                ui,
-                "Redirect URI",
-                Some("Add this exact URL under Discord Developer Portal -> OAuth2 -> Redirects"),
-                accent,
-                |ui| {
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut config.discord_redirect_uri)
-                                .hint_text(DISCORD_DEFAULT_REDIRECT_URI)
-                                .desired_width(210.0),
-                        )
-                        .changed();
-                },
-            );
-            if !discord_oauth.status.is_empty() {
-                setting_overview(ui, &discord_oauth.status);
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = SP_2;
-                let login_lbl = if discord_oauth.in_flight {
-                    "Signing in..."
-                } else if config.discord_access_token.is_empty() {
-                    "Sign in with Discord"
-                } else {
-                    "Re-authorize Discord"
-                };
-                if ui
-                    .add_enabled_ui(!discord_oauth.in_flight, |ui| {
-                        settings_button(ui, login_lbl, true, accent)
-                    })
-                    .inner
-                    .clicked()
-                {
-                    let (trimmed_id, sec) = crate::discord::resolve_discord_oauth_credentials(
-                        &config.discord_client_id,
-                        &config.discord_client_secret,
-                    );
-                    if trimmed_id.is_empty() {
-                        discord_oauth.status = "Enter Discord Client ID first".to_owned();
-                    } else {
-                        let redir = config.discord_redirect_uri.trim().to_owned();
-                        discord_oauth.start(
-                            ui.ctx(),
-                            "discord-oauth-settings",
-                            "Complete sign-in in your browser...",
-                            move || run_discord_oauth_browser(&trimmed_id, &sec, &redir),
-                        );
-                    }
-                }
-                if config.discord_client_id.trim().is_empty()
-                    && settings_button(ui, "Discord Portal", false, accent).clicked()
-                {
-                    crate::updater::open_release_url("https://discord.com/developers/applications");
-                }
-                if !config.discord_access_token.is_empty()
-                    && settings_button(ui, "Sign out", false, accent).clicked()
-                {
-                    config.discord_access_token.clear();
-                    config.discord_username.clear();
-                    discord_oauth.status.clear();
-                    changed = true;
-                }
-                let effective_redir = if config.discord_redirect_uri.trim().is_empty() {
-                    DISCORD_DEFAULT_REDIRECT_URI
-                } else {
-                    config.discord_redirect_uri.trim()
-                };
-                if settings_button(ui, "Copy Redirect URI", false, accent).clicked() {
-                    ui.ctx().copy_text(effective_redir.to_owned());
-                    discord_oauth.status = format!("Copied {effective_redir}");
-                }
-                if config.discord_redirect_uri.trim() != DISCORD_DEFAULT_REDIRECT_URI
-                    && settings_button(ui, "Reset URI", false, accent).clicked()
-                {
-                    config.discord_redirect_uri = DISCORD_DEFAULT_REDIRECT_URI.to_owned();
-                    discord_oauth.status =
-                        format!("Reset Redirect URI to {DISCORD_DEFAULT_REDIRECT_URI}");
-                    changed = true;
-                }
-            });
-        },
-    );
 
     ui.add_space(SP_3);
 
@@ -3071,13 +2594,11 @@ fn render_features_tab(
         setting_row(
             ui,
             "Restore default preferences",
-            Some("Preserves your Calendar URL and custom saved themes"),
+            Some("Preserves your custom saved themes"),
             |ui| {
                 if settings_button(ui, "Reset defaults", false, accent).clicked() {
-                    let keep_url = config.google_calendar_ics_url.clone();
                     let keep_custom = config.custom_themes.clone();
                     *config = Config {
-                        google_calendar_ics_url: keep_url,
                         custom_themes: keep_custom,
                         ..Config::default()
                     };
@@ -3085,87 +2606,6 @@ fn render_features_tab(
                 }
             },
         );
-    });
-
-    if changed {
-        *config_dirty = true;
-    }
-}
-
-fn render_updates_tab(
-    ui: &mut egui::Ui,
-    config: &mut Config,
-    config_dirty: &mut bool,
-    check_update_requested: &mut bool,
-    install_update_requested: &mut bool,
-    update_ui: &UpdateUiState,
-) {
-    let mut changed = false;
-    let accent = config.accent_color;
-    let pal = SettingsPalette::of(ui);
-    let accent_col = pal.readable_accent(accent);
-    let badge_text = if update_ui.installing {
-        "Installing"
-    } else if update_ui.available.is_some() {
-        "Update ready"
-    } else if update_ui.checking {
-        "Checking"
-    } else {
-        concat!("v", env!("CARGO_PKG_VERSION"))
-    };
-    let badge_col = if update_ui.available.is_some() {
-        accent_col
-    } else {
-        pal.muted
-    };
-
-    settings_section(ui, "Release updates", Some((badge_text, badge_col)), |ui| {
-        changed |= setting_toggle_row(
-            ui,
-            &mut config.auto_update,
-            "Auto-check GitHub Releases on launch",
-            None,
-            accent,
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = SP_2;
-            if ui
-                .add_enabled_ui(!update_ui.checking && !update_ui.installing, |ui| {
-                    settings_button(ui, "Check now", false, accent)
-                })
-                .inner
-                .clicked()
-            {
-                *check_update_requested = true;
-            }
-            if let Some(info) = &update_ui.available
-                && ui
-                    .add_enabled_ui(!update_ui.installing, |ui| {
-                        settings_button(ui, &format!("Install v{}", info.version), true, accent)
-                    })
-                    .inner
-                    .clicked()
-            {
-                *install_update_requested = true;
-            }
-            if settings_button(ui, "Releases page", false, accent).clicked() {
-                let url = update_ui
-                    .available
-                    .as_ref()
-                    .map(|r| r.html_url.as_str())
-                    .unwrap_or(crate::updater::GITHUB_RELEASES_PAGE);
-                open_release_url(url);
-            }
-        });
-        if update_ui.installing
-            && let Some(progress) = update_ui.progress
-            && let Some(frac) = progress
-                .fraction()
-                .or_else(|| (progress.phase == UpdateInstallPhase::Installing).then_some(1.0))
-        {
-            paint_settings_pill_bar(ui, ui.available_width(), 4.0, frac, accent_col);
-        }
-        setting_overview(ui, &update_ui.status);
     });
 
     if changed {
@@ -3216,245 +2656,6 @@ pub(crate) fn apply_settings_theme(ui: &mut egui::Ui, accent: [u8; 3], is_light:
         widget.bg_stroke = Stroke::NONE;
     }
     style.spacing.item_spacing = egui::vec2(SP_2, SP_2);
-}
-
-fn render_calendar_tab(ui: &mut egui::Ui, st: &mut SettingsBodyState<'_>) {
-    let pal = SettingsPalette::of(ui);
-    let accent = st.config.accent_color;
-    let accent_col = pal.readable_accent(accent);
-    let oauth_status = if st.config.google_oauth_refresh_token.is_empty() {
-        "Not signed in".to_owned()
-    } else if st.config.google_oauth_email.is_empty() {
-        "Connected".to_owned()
-    } else {
-        format!("Connected · {}", st.config.google_oauth_email)
-    };
-
-    settings_section(
-        ui,
-        "Google OAuth 2.0",
-        Some((
-            &oauth_status,
-            if st.config.google_oauth_refresh_token.is_empty() {
-                pal.muted
-            } else {
-                accent_col
-            },
-        )),
-        |ui| {
-            setting_row(
-                ui,
-                "Client ID",
-                Some("Desktop or Web application OAuth Client ID from Google Cloud Console"),
-                |ui| {
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut st.config.google_oauth_client_id)
-                                .hint_text("xxxx.apps.googleusercontent.com")
-                                .desired_width(220.0),
-                        )
-                        .changed()
-                    {
-                        *st.config_dirty = true;
-                    }
-                },
-            );
-            setting_row(
-                ui,
-                "Client secret",
-                Some("Required for standard Desktop & Web Google OAuth clients"),
-                |ui| {
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut st.config.google_oauth_client_secret)
-                                .password(true)
-                                .hint_text("GOCSPX-...")
-                                .desired_width(220.0),
-                        )
-                        .changed()
-                    {
-                        *st.config_dirty = true;
-                    }
-                },
-            );
-            setting_row_new(
-                ui,
-                "Redirect URI (optional)",
-                Some("Leave empty for Desktop auto port, or set Web Client Redirect URI"),
-                accent,
-                |ui| {
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut st.config.google_oauth_redirect_uri)
-                                .hint_text("Auto (http://127.0.0.1:<port>)")
-                                .desired_width(220.0),
-                        )
-                        .changed()
-                    {
-                        *st.config_dirty = true;
-                    }
-                },
-            );
-            if !st.google_oauth.status.is_empty() {
-                setting_overview(ui, &st.google_oauth.status);
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = SP_2;
-                let login_lbl = if st.google_oauth.in_flight {
-                    "Signing in..."
-                } else if st.config.google_oauth_refresh_token.is_empty() {
-                    "Sign in with Google"
-                } else {
-                    "Re-authorize Google"
-                };
-                if ui
-                    .add_enabled_ui(!st.google_oauth.in_flight, |ui| {
-                        settings_button(ui, login_lbl, true, accent)
-                    })
-                    .inner
-                    .clicked()
-                {
-                    let (trimmed_id, sec) = crate::calendar::resolve_google_oauth_credentials(
-                        &st.config.google_oauth_client_id,
-                        &st.config.google_oauth_client_secret,
-                    );
-                    if trimmed_id.is_empty() {
-                        st.google_oauth.status = "Enter Google OAuth Client ID first".to_owned();
-                    } else {
-                        let redir = st.config.google_oauth_redirect_uri.trim().to_owned();
-                        st.google_oauth.start(
-                            ui.ctx(),
-                            "google-oauth-settings",
-                            "Complete Google sign-in in your browser...",
-                            move || run_google_oauth_flow(&trimmed_id, &sec, &redir),
-                        );
-                    }
-                }
-                if st.config.google_oauth_client_id.trim().is_empty()
-                    && settings_button(ui, "Google Console", false, accent).clicked()
-                {
-                    crate::updater::open_release_url(
-                        "https://console.cloud.google.com/apis/credentials",
-                    );
-                }
-                if !st.config.google_oauth_refresh_token.is_empty()
-                    && settings_button(ui, "Disconnect", false, accent).clicked()
-                {
-                    st.config.google_oauth_refresh_token.clear();
-                    st.config.google_oauth_email.clear();
-                    st.google_oauth.status.clear();
-                    *st.config_dirty = true;
-                    *st.calendar_refresh_requested = true;
-                    if let Some(tx) = st.calendar_cmd_tx {
-                        let _ = tx.send(CalendarCommand::DisconnectGoogleOAuth);
-                    }
-                }
-                if settings_button(ui, "Copy Web Redirect URI", false, accent).clicked() {
-                    let redir = if st.config.google_oauth_redirect_uri.trim().is_empty() {
-                        GOOGLE_SUGGESTED_REDIRECT_URI
-                    } else {
-                        st.config.google_oauth_redirect_uri.trim()
-                    };
-                    ui.ctx().copy_text(redir.to_owned());
-                    st.google_oauth.status = format!("Copied {redir}");
-                }
-            });
-        },
-    );
-
-    ui.add_space(SP_3);
-
-    settings_section(
-        ui,
-        "Secret iCal feed (.ics)",
-        Some((st.calendar_status, pal.muted)),
-        |ui| {
-            setting_overview(
-                ui,
-                "Google Calendar secret address in iCal format; triggers island reminders 15 min before events",
-            );
-            ui.add(
-                egui::TextEdit::singleline(st.calendar_url_input)
-                    .hint_text("https://calendar.google.com/calendar/ical/.../basic.ics")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = SP_2;
-                if settings_button(ui, "Save & sync", true, accent).clicked() {
-                    st.config.google_calendar_ics_url = st.calendar_url_input.trim().to_owned();
-                    *st.config_dirty = true;
-                    if let Some(tx) = st.calendar_cmd_tx {
-                        let _ = tx.send(CalendarCommand::SetUrl(
-                            st.config.google_calendar_ics_url.clone(),
-                        ));
-                    } else {
-                        *st.calendar_set_url_requested =
-                            Some(st.config.google_calendar_ics_url.clone());
-                    }
-                }
-                if settings_button(ui, "Refresh", false, accent).clicked() {
-                    if let Some(tx) = st.calendar_cmd_tx {
-                        let _ = tx.send(CalendarCommand::Refresh);
-                    } else {
-                        *st.calendar_refresh_requested = true;
-                    }
-                }
-                if ui
-                    .add_enabled_ui(!st.calendar_url_input.trim().is_empty(), |ui| {
-                        settings_button(ui, "Copy", false, accent)
-                    })
-                    .inner
-                    .clicked()
-                {
-                    ui.ctx().copy_text(st.calendar_url_input.trim().to_owned());
-                }
-            });
-        },
-    );
-
-    ui.add_space(SP_3);
-
-    settings_section(ui, "Upcoming events", None, |ui| {
-        let now_utc = chrono::Utc::now().timestamp();
-        let upcoming = upcoming_events(st.calendar_events, now_utc, 8);
-        if upcoming.is_empty() {
-            setting_overview(ui, "No upcoming events loaded");
-        } else {
-            for ev in upcoming {
-                egui::Frame::new()
-                    .fill(pal.subcard_bg)
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(SP_3 as i8, SP_2 as i8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = SP_2;
-                            ui.label(
-                                RichText::new(format_local_time(ev.start_utc))
-                                    .size(11.5)
-                                    .monospace()
-                                    .color(accent_col),
-                            );
-                            ui.label(RichText::new(&ev.summary).size(12.0).color(pal.text));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(format_countdown(
-                                            ev.start_utc,
-                                            ev.end_utc,
-                                            now_utc,
-                                        ))
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(pal.muted),
-                                    );
-                                },
-                            );
-                        });
-                    });
-            }
-        }
-    });
 }
 
 fn render_system_tab(ui: &mut egui::Ui, config: &mut Config, config_dirty: &mut bool) {

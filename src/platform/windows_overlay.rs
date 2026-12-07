@@ -36,7 +36,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::calendar::CalendarCommand;
 use crate::config::Config;
 use crate::ipc::DaemonSnapshot;
 use crate::platform::{self};
@@ -54,11 +53,6 @@ const OVERLAY_CLASS_NAME: &str = "LiebertDynamicIslandLayered";
 enum SettingsIpcCmd {
     ConfigUpdated,
     TestNotification,
-    CalendarSetUrl(String),
-    CalendarRefresh,
-    CheckUpdate,
-    InstallUpdate,
-    QuitForUpdate,
 }
 
 struct OverlayWndState {
@@ -454,13 +448,7 @@ fn spawn_settings_tcp_listener(
                     let cmd = match line.as_str() {
                         "config" => Some(SettingsIpcCmd::ConfigUpdated),
                         "test_notif" => Some(SettingsIpcCmd::TestNotification),
-                        "cal_refresh" => Some(SettingsIpcCmd::CalendarRefresh),
-                        "check_update" => Some(SettingsIpcCmd::CheckUpdate),
-                        "install_update" => Some(SettingsIpcCmd::InstallUpdate),
-                        "quit_for_update" => Some(SettingsIpcCmd::QuitForUpdate),
-                        other => other
-                            .strip_prefix("cal_url:")
-                            .map(|url| SettingsIpcCmd::CalendarSetUrl(url.to_owned())),
+                        _ => None,
                     };
                     if let Some(cmd) = cmd {
                         let _ = tx.send(cmd);
@@ -508,19 +496,16 @@ pub fn try_run_layered_direct(
     // Lite build: features that are switched off for good.
     let mut config = config;
     config.show_lyrics = false;
-    config.show_calendar = false;
     config.show_idle_mascot = false;
-    config.show_discord_tab = false;
     let wake_hwnd = Arc::new(AtomicIsize::new(0));
     let wake_ref = wake_hwnd.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || post_wake_to_hwnd(&wake_ref));
 
     let (event_tx, event_rx) = mpsc::channel();
-    // Lite build: the music/lyrics and calendar workers are not started. The receiving
+    // Lite build: the music/lyrics worker are not started. The receiving
     // ends are dropped on purpose, so any send from the UI just fails silently.
     let (lyrics_req_tx, _) = mpsc::channel();
     let (media_cmd_tx, _) = mpsc::channel();
-    let (calendar_cmd_tx, _) = mpsc::channel();
     let (sysmon_cmd_tx, sysmon_cmd_rx) = mpsc::channel();
 
     platform::spawn_listener(event_tx.clone(), wake.clone());
@@ -543,7 +528,6 @@ pub fn try_run_layered_direct(
             event_rx,
             lyrics_req_tx,
             media_cmd_tx,
-            calendar_cmd_tx,
             ui_ctrl_rx: None,
             daemon_tx: None,
             sysmon_cmd_tx: Some(sysmon_cmd_tx),
@@ -696,7 +680,6 @@ fn run_layered_loop(
             break;
         }
 
-        let mut quit_for_update = false;
         while let Ok(cmd) = settings_rx.try_recv() {
             match cmd {
                 SettingsIpcCmd::ConfigUpdated => {
@@ -707,26 +690,8 @@ fn run_layered_loop(
                 SettingsIpcCmd::TestNotification => {
                     app.trigger_test_notification(&egui_ctx);
                 }
-                SettingsIpcCmd::CalendarSetUrl(url) => {
-                    app.send_calendar_command(CalendarCommand::SetUrl(url));
-                }
-                SettingsIpcCmd::CalendarRefresh => {
-                    app.send_calendar_command(CalendarCommand::Refresh);
-                }
-                SettingsIpcCmd::CheckUpdate => {
-                    app.trigger_update_check(&egui_ctx, true);
-                }
-                SettingsIpcCmd::InstallUpdate => {
-                    app.trigger_update_install(&egui_ctx);
-                }
-                SettingsIpcCmd::QuitForUpdate => {
-                    quit_for_update = true;
-                }
             }
             wnd_state.urgent_redraw = true;
-        }
-        if quit_for_update {
-            break;
         }
 
         let step = app.step_logic(&egui_ctx, OverlayBackendMode::WindowsLayered, false);

@@ -24,7 +24,6 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use chrono::Datelike;
 use egui::{
     self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontId, Mesh, Pos2, Rect,
     RichText, Sense, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Vec2,
@@ -35,9 +34,6 @@ use epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use epaint::{RectShape, Vertex, WHITE_UV};
 
 use crate::battery::BatteryAlertTracker;
-use crate::calendar::{
-    CalendarCommand, CalendarEvent, format_countdown, format_local_time, upcoming_events,
-};
 use crate::clock::format_clock_with_date;
 use crate::config::{
     BackgroundMaterial, Config, IdleDisplayMode, IdlePillIcon, KaraokeAnimation, KaraokeLyricMode,
@@ -60,9 +56,6 @@ use crate::ui::icons::{
 };
 pub use crate::ui::settings::run_standalone_settings;
 use crate::ui::settings::{SettingsWindowState, render_settings_viewport};
-use crate::updater::{
-    self, UpdateCheckOutcome, UpdateInstallAction, UpdateReleaseInfo, UpdateWorkerMsg,
-};
 
 pub const WINDOW_TITLE: &str = "Liebert Dynamic Island";
 
@@ -82,9 +75,6 @@ pub fn app_icon_data() -> Arc<egui::IconData> {
     })
     .clone()
 }
-
-/// Keep fired calendar alert keys for one day; recurring events must not grow the set forever.
-const ALERT_RETENTION_SECS: i64 = 86_400;
 
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,11 +116,9 @@ enum IslandTab {
     Overview,
     Notifications,
     Music,
-    Calendar,
     Pomodoro,
     Controls,
     Screenshot,
-    Discord,
     System,
     Battery,
 }
@@ -141,11 +129,9 @@ impl IslandTab {
             Self::Overview => "HOME",
             Self::Notifications => "NOTIFICATIONS",
             Self::Music => "MUSIC",
-            Self::Calendar => "CALENDAR",
             Self::Pomodoro => "TIMER",
             Self::Controls => "CONTROLS",
             Self::Screenshot => "CLIPBOARD",
-            Self::Discord => "DISCORD",
             Self::System => "SYSTEM",
             Self::Battery => "BATTERY",
         }
@@ -156,11 +142,9 @@ impl IslandTab {
             Self::Overview => IconKind::Home,
             Self::Notifications => IconKind::Bell,
             Self::Music => IconKind::MusicNote,
-            Self::Calendar => IconKind::Calendar,
             Self::Pomodoro => IconKind::Timer,
             Self::Controls => IconKind::Controls,
             Self::Screenshot => IconKind::TodoCheck,
-            Self::Discord => IconKind::Discord,
             Self::System => IconKind::Cpu,
             Self::Battery => IconKind::Battery,
         }
@@ -173,14 +157,12 @@ impl IslandTab {
         match self {
             Self::Overview => None,
             Self::Music => Some(IdleDisplayMode::Lyrics),
-            Self::Calendar => Some(IdleDisplayMode::NextEvent),
             Self::Pomodoro => Some(IdleDisplayMode::Pomodoro),
             Self::System => Some(IdleDisplayMode::System),
             Self::Battery => Some(IdleDisplayMode::Battery),
-            Self::Notifications
-            | Self::Controls
-            | Self::Screenshot
-            | Self::Discord => Some(IdleDisplayMode::Clock),
+            Self::Notifications | Self::Controls | Self::Screenshot => {
+                Some(IdleDisplayMode::Clock)
+            }
         }
     }
 }
@@ -191,17 +173,11 @@ fn visible_tabs(config: &Config) -> Vec<IslandTab> {
     if config.show_lyrics {
         tabs.push(IslandTab::Music);
     }
-    if config.show_calendar {
-        tabs.push(IslandTab::Calendar);
-    }
     if config.show_pomodoro {
         tabs.push(IslandTab::Pomodoro);
     }
     tabs.push(IslandTab::Controls);
     tabs.push(IslandTab::Screenshot);
-    if config.show_discord_tab {
-        tabs.push(IslandTab::Discord);
-    }
     if config.show_battery {
         tabs.push(IslandTab::Battery);
     }
@@ -248,7 +224,6 @@ pub struct AppChannels {
     pub event_rx: mpsc::Receiver<PlatformEvent>,
     pub lyrics_req_tx: mpsc::Sender<LyricsRequest>,
     pub media_cmd_tx: mpsc::Sender<MediaCommand>,
-    pub calendar_cmd_tx: mpsc::Sender<CalendarCommand>,
     pub ui_ctrl_rx: Option<mpsc::Receiver<UiControlEvent>>,
     pub daemon_tx: Option<mpsc::Sender<UiToDaemon>>,
     pub sysmon_cmd_tx: Option<mpsc::Sender<SysmonCommand>>,
@@ -334,9 +309,6 @@ pub struct IslandApp {
     loaded_extra_scripts: u8,
     cjk_scanned_key: Option<(String, String, usize)>,
     lyric_height_cache: Option<LyricHeightCache>,
-    calendar_events: Vec<CalendarEvent>,
-    calendar_status: String,
-    alerted_events: HashSet<(String, i64)>,
     active_tab: IslandTab,
     tab_switch: Option<TabSwitch>,
     pending_tab_switch: Option<PendingTabSwitch>,
@@ -353,14 +325,10 @@ pub struct IslandApp {
     controls_wifi_pw_target: Option<String>,
     controls_wifi_pw_input: String,
     sys_selected_metric: usize,
-    discord: Option<crate::discord::DiscordHandle>,
-    discord_snap: crate::discord::DiscordSnapshot,
-    discord_config: Option<(String, String, String, String, bool)>,
     show_settings: bool,
     settings_focus_requested: bool,
     settings_os_focus_pending: bool,
     settings_tab: SettingsTab,
-    calendar_url_input: String,
     current_size: Vec2,
     size_velocity: Vec2,
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -406,20 +374,12 @@ pub struct IslandApp {
     notif_expanded_groups: HashSet<String>,
     notif_icon_cache: Vec<(String, u64, TextureHandle)>,
     acrylic_grain_tex: Option<TextureHandle>,
-    calendar_view_ym: (i32, u32),
-    calendar_selected_day: Option<(i32, u32, u32)>,
     notif_swipe: Option<(String, f32)>,
     pending_user_seek_until: Option<Instant>,
     hover_dwell_since: Option<Instant>,
     holder_items: Vec<HolderItem>,
     music_play_started_at: Option<Instant>,
     notif_gooey_started_at: Option<Instant>,
-    update_tx: mpsc::Sender<UpdateWorkerMsg>,
-    update_rx: mpsc::Receiver<UpdateWorkerMsg>,
-    available_update: Option<UpdateReleaseInfo>,
-    update_status: Option<String>,
-    update_installing: bool,
-    auto_update_started: bool,
     controls: SystemControlsSnapshot,
     controls_polling_active: bool,
     last_visual_state: IslandVisualState,
@@ -441,7 +401,6 @@ impl IslandApp {
         state.set_hide_in_fullscreen(config.hide_in_fullscreen);
         state.set_fullscreen_peek(config.fullscreen_peek);
         let now = Instant::now();
-        let calendar_url_input = config.google_calendar_ics_url.clone();
         let ear_pad = if config.notch_dock_mode {
             (12.0 * config.scale).round() * 2.0
         } else {
@@ -480,7 +439,6 @@ impl IslandApp {
         );
         let applied_font_name = config.font_name.clone();
         let last_config_idle_display = config.idle_display;
-        let (update_tx, update_rx) = mpsc::channel();
 
         Self {
             config,
@@ -503,13 +461,6 @@ impl IslandApp {
             loaded_extra_scripts: 0,
             cjk_scanned_key: None,
             lyric_height_cache: None,
-            calendar_events: Vec::new(),
-            calendar_status: if calendar_url_input.is_empty() {
-                "Not configured".to_owned()
-            } else {
-                "Syncing...".to_owned()
-            },
-            alerted_events: HashSet::new(),
             system_metrics: SystemMetrics::default(),
             battery_alerts: BatteryAlertTracker::default(),
             active_tab: IslandTab::Overview,
@@ -523,7 +474,6 @@ impl IslandApp {
             settings_focus_requested: false,
             settings_os_focus_pending: false,
             settings_tab: SettingsTab::Appearance,
-            calendar_url_input,
             current_size: initial_size,
             size_velocity: Vec2::ZERO,
             applied_window_size: Vec2::ZERO,
@@ -565,23 +515,12 @@ impl IslandApp {
             notif_expanded_groups: HashSet::new(),
             notif_icon_cache: Vec::new(),
             acrylic_grain_tex: None,
-            calendar_view_ym: {
-                let today = chrono::Local::now().date_naive();
-                (today.year(), today.month())
-            },
-            calendar_selected_day: None,
             notif_swipe: None,
             pending_user_seek_until: None,
             hover_dwell_since: None,
             holder_items: Vec::new(),
             music_play_started_at: None,
             notif_gooey_started_at: None,
-            update_tx,
-            update_rx,
-            available_update: None,
-            update_status: None,
-            update_installing: false,
-            auto_update_started: false,
             controls: SystemControlsSnapshot::default(),
             controls_polling_active: false,
             volume_popup_open: false,
@@ -593,9 +532,6 @@ impl IslandApp {
             controls_wifi_pw_target: None,
             controls_wifi_pw_input: String::new(),
             sys_selected_metric: 2,
-            discord: None,
-            discord_snap: crate::discord::DiscordSnapshot::default(),
-            discord_config: None,
             last_visual_state: IslandVisualState::Idle,
             sys_storage_expanded: false,
             last_config_idle_display,
@@ -936,15 +872,6 @@ impl IslandApp {
                             Vec2::new(w, h * s)
                         }
                         IdleDisplayMode::Lyrics => self.clock_pill_target_size(s),
-                        IdleDisplayMode::NextEvent if self.config.show_calendar => {
-                            let now_utc = chrono::Utc::now().timestamp();
-                            if upcoming_events(&self.calendar_events, now_utc, 1).is_empty() {
-                                self.clock_pill_target_size(s)
-                            } else {
-                                Vec2::new(self.config.idle_width.max(220.0) * s, 30.0 * s)
-                            }
-                        }
-                        IdleDisplayMode::NextEvent => self.clock_pill_target_size(s),
                         IdleDisplayMode::Mascot => {
                             Vec2::new(self.config.idle_width.clamp(92.0, 128.0) * s, 38.0 * s)
                         }
@@ -992,10 +919,7 @@ impl IslandApp {
                     }
                 } else if self.active_tab == IslandTab::Notifications {
                     236.0
-                } else if matches!(
-                    self.active_tab,
-                    IslandTab::Calendar | IslandTab::Controls | IslandTab::Discord
-                ) {
+                } else if self.active_tab == IslandTab::Controls {
                     224.0
                 } else {
                     206.0
@@ -1191,10 +1115,6 @@ impl IslandApp {
         }
     }
 
-    fn prune_alerted_events(&mut self, now_utc: i64) {
-        retain_recent_alerts(&mut self.alerted_events, now_utc);
-    }
-
     fn current_playback_ms(&self, now: Instant) -> u64 {
         let Some(track) = &self.media else {
             return 0;
@@ -1309,7 +1229,7 @@ impl IslandApp {
                     id: "demo-1".to_owned(),
                     app_name: "Liebert Demo".to_owned(),
                     title: "Dynamic Island Ready".to_owned(),
-                    body: "Hover untuk expand, lihat Lyrics/Todo/Calendar, atau klik Dismiss."
+                    body: "Klik untuk expand, atau klik Dismiss."
                         .to_owned(),
                     icon_rgba: None,
                     timestamp: 0,
@@ -1427,16 +1347,6 @@ impl IslandApp {
                         self.ensure_cjk_fonts_for_lyrics(ctx);
                     }
                 }
-                PlatformEvent::CalendarUpdated(res) => match res {
-                    Ok(events) => {
-                        self.calendar_status = format!("Synced ({} events)", events.len());
-                        self.prune_alerted_events(chrono::Utc::now().timestamp());
-                        self.calendar_events = events;
-                    }
-                    Err(err) => {
-                        self.calendar_status = err;
-                    }
-                },
                 PlatformEvent::SystemMetrics(metrics) => {
                     if let Some((title, body)) = self.battery_alerts.check(
                         metrics.battery,
@@ -1521,34 +1431,6 @@ impl IslandApp {
             }
         }
 
-        if self.config.show_calendar && !self.calendar_events.is_empty() {
-            let now_utc = chrono::Utc::now().timestamp();
-            let mut pending_cal_alerts = Vec::new();
-            for ev in upcoming_events(&self.calendar_events, now_utc, 3) {
-                let secs_until = ev.start_utc - now_utc;
-                if (0..=300).contains(&secs_until) {
-                    let key = (ev.summary.clone(), ev.start_utc);
-                    if self.alerted_events.insert(key) {
-                        pending_cal_alerts.push(NotificationItem {
-                            id: format!("cal-{}-{}", ev.start_utc, ev.summary),
-                            app_name: "Google Calendar".to_owned(),
-                            title: ev.summary.clone(),
-                            body: format!(
-                                "{} • {}",
-                                format_local_time(ev.start_utc),
-                                format_countdown(ev.start_utc, ev.end_utc, now_utc)
-                            ),
-                            icon_rgba: None,
-                            timestamp: now_utc.max(0) as u64,
-                        });
-                    }
-                }
-            }
-            for item in pending_cal_alerts {
-                self.record_notification(item, now);
-            }
-        }
-
         if status_changed {
             self.sync_tray();
         }
@@ -1577,79 +1459,6 @@ impl IslandApp {
                         want_exit = true;
                         self.allow_close = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                }
-            }
-        }
-        let mut update_msgs = Vec::new();
-        while let Ok(msg) = self.update_rx.try_recv() {
-            update_msgs.push(msg);
-        }
-        for msg in update_msgs {
-            match msg {
-                UpdateWorkerMsg::Checked(outcome) => match outcome {
-                    UpdateCheckOutcome::UpToDate { latest_version } => {
-                        self.available_update = None;
-                        self.update_status = Some(format!("Up to date (v{latest_version})"));
-                    }
-                    UpdateCheckOutcome::UpdateAvailable(info) => {
-                        self.update_status = Some(format!("Update v{} available", info.version));
-                        let notif = NotificationItem {
-                            id: format!("update-v{}", info.version),
-                            app_name: "Liebert Update".to_owned(),
-                            title: format!("Update v{} Available", info.version),
-                            body: format!(
-                                "{} Hover to Install Update or manage Auto-Update in Settings.",
-                                info.notes
-                            ),
-                            icon_rgba: None,
-                            timestamp: 0,
-                        };
-                        self.available_update = Some(info);
-                        self.record_notification(notif, now);
-                    }
-                    UpdateCheckOutcome::Error(err) => {
-                        self.update_status = Some(err);
-                    }
-                },
-                UpdateWorkerMsg::InstallProgress(progress) => {
-                    self.update_status = Some(progress.status_text());
-                }
-                UpdateWorkerMsg::InstallFinished(res) => {
-                    self.update_installing = false;
-                    match res {
-                        Ok(UpdateInstallAction::RelaunchedAndShouldExit(msg)) => {
-                            self.update_status = Some(msg);
-                            want_exit = true;
-                        }
-                        Ok(UpdateInstallAction::DownloadedOrOpened(msg)) => {
-                            self.update_status = Some(msg.clone());
-                            self.record_notification(
-                                NotificationItem {
-                                    id: format!("update-info-{}", now.elapsed().as_millis()),
-                                    app_name: "Liebert Update".to_owned(),
-                                    title: "Update Ready".to_owned(),
-                                    body: msg,
-                                    icon_rgba: None,
-                                    timestamp: 0,
-                                },
-                                now,
-                            );
-                        }
-                        Err(err) => {
-                            self.update_status = Some(err.clone());
-                            self.record_notification(
-                                NotificationItem {
-                                    id: format!("update-err-{}", now.elapsed().as_millis()),
-                                    app_name: "Liebert Update".to_owned(),
-                                    title: "Update Failed".to_owned(),
-                                    body: err,
-                                    icon_rgba: None,
-                                    timestamp: 0,
-                                },
-                                now,
-                            );
-                        }
                     }
                 }
             }
@@ -1708,8 +1517,6 @@ impl IslandApp {
                 self.ensure_lyrics_requested_for_media(ctx);
             }
         }
-        self.calendar_events = snap.calendar_events;
-        self.calendar_status = snap.calendar_status;
         platform::update_foreground_cache(snap.fullscreen.clone());
         self.last_fullscreen_exclusive = snap.fullscreen.exclusive;
         self.last_fullscreen_windowed = snap.fullscreen.windowed;
@@ -1966,82 +1773,6 @@ impl IslandApp {
         }
     }
 
-    fn sync_discord_worker(&mut self, ctx: &egui::Context) {
-        if !self.config.show_discord_tab {
-            return;
-        }
-        let client_id = self.config.discord_client_id.trim().to_owned();
-        let configured = !client_id.is_empty();
-        let want_cfg = (
-            client_id,
-            self.config.discord_client_secret.clone(),
-            self.config.discord_redirect_uri.clone(),
-            self.config.discord_access_token.clone(),
-            self.config.discord_auto_link,
-        );
-        if self.discord_config.as_ref() != Some(&want_cfg) {
-            if let Some(handle) = &self.discord {
-                let _ = handle
-                    .cmd_tx
-                    .send(crate::discord::DiscordCommand::UpdateConfig {
-                        client_id: want_cfg.0.clone(),
-                        client_secret: want_cfg.1.clone(),
-                        redirect_uri: want_cfg.2.clone(),
-                        access_token: want_cfg.3.clone(),
-                        auto_link: want_cfg.4,
-                    });
-                if !configured {
-                    let _ = handle
-                        .cmd_tx
-                        .send(crate::discord::DiscordCommand::Disconnect);
-                }
-            }
-            self.discord_config = Some(want_cfg);
-        }
-        if (configured || self.config.discord_auto_link) && self.discord.is_none() {
-            let wake_ctx = ctx.clone();
-            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
-            self.discord = Some(crate::discord::DiscordHandle::spawn(
-                self.config.discord_client_id.clone(),
-                self.config.discord_client_secret.clone(),
-                self.config.discord_redirect_uri.clone(),
-                self.config.discord_access_token.clone(),
-                self.config.discord_auto_link,
-                wake,
-            ));
-        }
-        let mut token_update: Option<String> = None;
-        if let Some(handle) = &self.discord {
-            while let Ok(mut snap) = handle.snap_rx.try_recv() {
-                if let Some(tok) = snap.saved_access_token.take() {
-                    token_update = Some(tok);
-                }
-                self.discord_snap = snap;
-            }
-        }
-        if let Some(tok) = token_update
-            && self.config.discord_access_token != tok
-        {
-            self.config.discord_access_token = tok.clone();
-            self.config.discord_username = if tok.is_empty() {
-                String::new()
-            } else {
-                self.discord_snap.username.clone().unwrap_or_default()
-            };
-            self.discord_config = Some((
-                self.config.discord_client_id.trim().to_owned(),
-                self.config.discord_client_secret.clone(),
-                self.config.discord_redirect_uri.clone(),
-                self.config.discord_access_token.clone(),
-                self.config.discord_auto_link,
-            ));
-            let _ = self.config.save();
-            if let Some(tx) = &self.channels.daemon_tx {
-                let _ = tx.send(UiToDaemon::ConfigSaved(self.config.clone()));
-            }
-        }
-    }
-
     fn sync_runtime_config(
         &mut self,
         ctx: &egui::Context,
@@ -2096,7 +1827,6 @@ impl IslandApp {
     pub fn apply_external_config(&mut self, cfg: Config, ctx: &egui::Context) {
         let prev_lyric_opts = self.lyric_fetch_opts();
         self.config = cfg;
-        self.calendar_url_input = self.config.google_calendar_ics_url.clone();
         self.sync_runtime_config(ctx, prev_lyric_opts, Instant::now());
         ctx.request_repaint();
     }
@@ -2107,55 +1837,11 @@ impl IslandApp {
         ctx.request_repaint();
     }
 
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-    pub fn send_calendar_command(&self, cmd: CalendarCommand) {
-        let _ = self.channels.calendar_cmd_tx.send(cmd);
-    }
-
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn send_config_to_daemon(&self, cfg: Config) {
         if let Some(tx) = &self.channels.daemon_tx {
             let _ = tx.send(UiToDaemon::ConfigSaved(cfg));
         }
-    }
-
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-    pub fn trigger_update_check(&mut self, ctx: &egui::Context, immediate: bool) {
-        self.update_status = Some("Checking GitHub Releases...".to_owned());
-        let wake_ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
-        if immediate {
-            updater::spawn_update_check(
-                env!("CARGO_PKG_VERSION"),
-                Duration::ZERO,
-                self.update_tx.clone(),
-                wake,
-            );
-        } else {
-            updater::spawn_release_listener(
-                env!("CARGO_PKG_VERSION"),
-                Duration::from_secs(3),
-                self.update_tx.clone(),
-                wake,
-            );
-        }
-    }
-
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
-    pub fn trigger_update_install(&mut self, ctx: &egui::Context) {
-        if self.update_installing {
-            return;
-        }
-        let Some(info) = self.available_update.clone() else {
-            self.trigger_update_check(ctx, true);
-            return;
-        };
-        self.update_installing = true;
-        self.update_status = Some(format!("Downloading v{}...", info.version));
-        let wake_ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
-        updater::spawn_update_install(info, self.update_tx.clone(), wake);
-        ctx.request_repaint();
     }
 
     fn play_elapsed_secs(&self, now: Instant) -> f32 {
@@ -2190,13 +1876,6 @@ impl IslandApp {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.05);
         self.last_frame = now;
-
-        if !self.auto_update_started {
-            self.auto_update_started = true;
-            if self.config.auto_update {
-                self.trigger_update_check(ctx, false);
-            }
-        }
 
         let mut tab_delay_pending_until: Option<Instant> = None;
         if let Some(pending) = self.pending_tab_switch {
@@ -2256,7 +1935,6 @@ impl IslandApp {
         let fs_state = self.current_fullscreen_state();
         let fs = self.should_hide_active_fullscreen(&fs_state);
         let fs_changed = self.state.set_fullscreen_active(fs);
-        self.sync_discord_worker(ctx);
 
         if let Some(finished_phase) = self.pomodoro.tick(now) {
             let (title, body) = match finished_phase {
@@ -3158,10 +2836,6 @@ impl IslandApp {
                 focus_requested: &mut self.settings_focus_requested,
                 tab: &mut self.settings_tab,
                 config: &mut self.config,
-                calendar_url_input: &mut self.calendar_url_input,
-                calendar_events: &self.calendar_events,
-                calendar_status: &self.calendar_status,
-                calendar_cmd_tx: &self.channels.calendar_cmd_tx,
                 config_dirty: &mut config_dirty,
                 test_notification_requested: &mut test_notif_req,
                 installed_fonts: &mut self.installed_fonts,
@@ -3571,65 +3245,6 @@ impl IslandApp {
                 return;
             }
             IdleDisplayMode::Clock => {
-                self.render_idle_clock_pill(ui, accent, text_col, muted, s, now);
-                return;
-            }
-            IdleDisplayMode::NextEvent if self.config.show_calendar => {
-                let now_utc = chrono::Utc::now().timestamp();
-                if let Some(ev) = upcoming_events(&self.calendar_events, now_utc, 1).first() {
-                    let cd = format_countdown(ev.start_utc, ev.end_utc, now_utc);
-                    let avail_w = ui.available_width().max(40.0);
-                    let cd_font = FontId::proportional(10.5 * s);
-                    let sum_font = FontId::proportional(11.0 * s);
-                    let cd_w = ui
-                        .painter()
-                        .layout_no_wrap(format!("{cd}  "), cd_font.clone(), accent)
-                        .size()
-                        .x;
-                    let sum_budget = (avail_w - cd_w).max(20.0);
-                    let shown_summary = truncate_with_ellipsis(&ev.summary, |t| {
-                        ui.painter()
-                            .layout_no_wrap(t.to_owned(), sum_font.clone(), text_col)
-                            .size()
-                            .x
-                            <= sum_budget
-                    });
-                    let mut job = LayoutJob::default();
-                    job.append(
-                        &cd,
-                        0.0,
-                        TextFormat {
-                            font_id: cd_font,
-                            color: accent,
-                            valign: egui::Align::Center,
-                            ..Default::default()
-                        },
-                    );
-                    job.append(
-                        &format!("  {shown_summary}"),
-                        0.0,
-                        TextFormat {
-                            font_id: sum_font,
-                            color: text_col,
-                            valign: egui::Align::Center,
-                            ..Default::default()
-                        },
-                    );
-                    let galley = ui.painter().layout_job(job);
-                    let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-                    let x = aligned_galley_x(rect.left(), rect.width(), galley.size().x, align);
-                    let y = rect.center().y - galley.size().y * 0.5;
-                    ui.painter().with_clip_rect(rect).galley(
-                        Pos2::new(x, y),
-                        galley,
-                        Color32::TRANSPARENT,
-                    );
-                } else {
-                    self.render_idle_clock_pill(ui, accent, text_col, muted, s, now);
-                }
-                return;
-            }
-            IdleDisplayMode::NextEvent => {
                 self.render_idle_clock_pill(ui, accent, text_col, muted, s, now);
                 return;
             }
@@ -4381,8 +3996,6 @@ impl IslandApp {
 
         if let Some(item) = &self.state.active {
             let body_col = notif_body_color32(text_col);
-            let is_update_notif =
-                item.id.starts_with("update-v") && self.available_update.is_some();
             let now_unix = chrono::Utc::now().timestamp().max(0) as u64;
             let age_lbl = format_notif_age(now_unix, item.timestamp);
             let queued = self.state.queued_count();
@@ -4390,7 +4003,6 @@ impl IslandApp {
             let mut open_settings_clicked = false;
             let mut open_inbox_clicked = false;
             let mut dismiss_clicked = false;
-            let mut install_update_clicked = false;
 
             // Asymmetric Hero Split: Left emblem & queue column, right message & action dock.
             let full_w = ui.available_width().max(180.0);
@@ -4602,28 +4214,6 @@ impl IslandApp {
                                         {
                                             dismiss_clicked = true;
                                         }
-                                        if is_update_notif
-                                            && ui
-                                                .add_enabled(
-                                                    !self.update_installing,
-                                                    egui::Button::new(
-                                                        RichText::new(if self.update_installing {
-                                                            "Updating..."
-                                                        } else {
-                                                            "Install update"
-                                                        })
-                                                        .font(ui_bold_font(10.8 * s))
-                                                        .color(contrast_fg(accent)),
-                                                    )
-                                                    .min_size(Vec2::new(90.0 * s, 25.0 * s))
-                                                    .fill(accent)
-                                                    .corner_radius(CornerRadius::same(8)),
-                                                )
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .clicked()
-                                        {
-                                            install_update_clicked = true;
-                                        }
                                     },
                                 );
                             },
@@ -4634,9 +4224,6 @@ impl IslandApp {
 
             if open_settings_clicked {
                 self.open_settings(SettingsTab::Features, ctx);
-            }
-            if install_update_clicked {
-                self.trigger_update_install(ctx);
             }
             if open_inbox_clicked {
                 self.state.dismiss_active(now);
@@ -4746,11 +4333,9 @@ impl IslandApp {
                     IslandTab::Overview => self.render_overview_tab(ui, now),
                     IslandTab::Notifications => self.render_notifications_tab(ui, ctx, now),
                     IslandTab::Music => self.render_music_tab(ui, ctx, now),
-                    IslandTab::Calendar => self.render_calendar_tab(ui),
                     IslandTab::Pomodoro => self.render_pomodoro_tab(ui, now),
                     IslandTab::Controls => self.render_controls_tab(ui),
                     IslandTab::Screenshot => self.render_holder_tab(ui, ctx),
-                    IslandTab::Discord => self.render_discord_tab(ui, ctx),
                     IslandTab::System => self.render_system_tab(ui, ctx),
                     IslandTab::Battery => self.render_battery_tab(ui, ctx),
                 }
@@ -5444,8 +5029,6 @@ impl IslandApp {
 
         let (time_str, tz_opt) = clock_display_parts(&self.config);
         let date_str = chrono::Local::now().format("%a, %b %-d").to_string();
-        let now_utc = chrono::Utc::now().timestamp();
-        let next_event = upcoming_events(&self.calendar_events, now_utc, 1);
 
         let top_h = ((avail_h - gap) * 0.56).round().max(68.0 * s);
         let bot_h = (avail_h - top_h - gap).max(48.0 * s);
@@ -5667,10 +5250,8 @@ impl IslandApp {
             switch_target = Some(slot_a_tab);
         }
 
-        // Slot B: Next Calendar event (if enabled) or Focus timer or Alerts.
-        let slot_b_tab = if self.config.show_calendar {
-            IslandTab::Calendar
-        } else if self.config.show_pomodoro {
+        // Slot B: Focus timer or Alerts.
+        let slot_b_tab = if self.config.show_pomodoro {
             IslandTab::Pomodoro
         } else {
             IslandTab::Notifications
@@ -5690,62 +5271,7 @@ impl IslandApp {
         );
         let b_in = row_b_rect.shrink2(Vec2::new(8.0 * s, 6.0 * s));
         let bp = p.with_clip_rect(b_in);
-        if self.config.show_calendar {
-            paint_icon(
-                &bp,
-                Rect::from_min_size(
-                    Pos2::new(b_in.left(), b_in.center().y - 6.0 * s),
-                    Vec2::splat(12.0 * s),
-                ),
-                IconKind::Calendar,
-                if next_event.is_empty() { muted } else { accent },
-            );
-            let tx_x = b_in.left() + 18.0 * s;
-            if let Some(ev) = next_event.first() {
-                let cd = format_countdown(ev.start_utc, ev.end_utc, now_utc);
-                let cd_gal = bp.layout_no_wrap(cd, FontId::monospace(9.2 * s), accent);
-                let tx_w = (b_in.right() - tx_x - cd_gal.size().x - 8.0 * s).max(20.0);
-                let e_font = ui_bold_font(10.0 * s);
-                let shown = truncate_with_ellipsis(&ev.summary, |t| {
-                    bp.layout_no_wrap(t.to_owned(), e_font.clone(), text_col)
-                        .size()
-                        .x
-                        <= tx_w
-                });
-                bp.text(
-                    Pos2::new(tx_x, b_in.center().y - 5.0 * s),
-                    Align2::LEFT_CENTER,
-                    shown,
-                    e_font,
-                    text_col,
-                );
-                bp.text(
-                    Pos2::new(tx_x, b_in.center().y + 5.5 * s),
-                    Align2::LEFT_CENTER,
-                    format_local_time(ev.start_utc),
-                    FontId::monospace(8.8 * s),
-                    muted,
-                );
-                bp.galley(
-                    Pos2::new(b_in.right() - cd_gal.size().x, b_in.top() + 1.0 * s),
-                    cd_gal,
-                    Color32::TRANSPARENT,
-                );
-            } else {
-                let msg = if self.config.google_calendar_ics_url.is_empty() {
-                    "Calendar not linked"
-                } else {
-                    "No upcoming events"
-                };
-                bp.text(
-                    Pos2::new(tx_x, b_in.center().y),
-                    Align2::LEFT_CENTER,
-                    msg,
-                    FontId::proportional(10.0 * s),
-                    muted,
-                );
-            }
-        } else if self.config.show_pomodoro {
+        if self.config.show_pomodoro {
             paint_icon(
                 &bp,
                 Rect::from_min_size(
@@ -5792,14 +5318,10 @@ impl IslandApp {
         #[derive(Clone, Copy)]
         enum BottomItem {
             Notifications,
-            Pomodoro,
             System,
             Battery,
         }
         let mut items = vec![BottomItem::Notifications];
-        if self.config.show_pomodoro {
-            items.push(BottomItem::Pomodoro);
-        }
         items.push(BottomItem::System);
         if self.config.show_battery && items.len() < 4 {
             items.push(BottomItem::Battery);
@@ -5817,7 +5339,6 @@ impl IslandApp {
             );
             let target = match item {
                 BottomItem::Notifications => IslandTab::Notifications,
-                BottomItem::Pomodoro => IslandTab::Pomodoro,
                 BottomItem::System => IslandTab::System,
                 BottomItem::Battery => IslandTab::Battery,
             };
@@ -5850,17 +5371,6 @@ impl IslandApp {
                             count > 0,
                         )
                     }
-                    BottomItem::Pomodoro => (
-                        IconKind::Timer,
-                        "Focus",
-                        self.pomodoro.format_mm_ss(),
-                        if self.pomodoro.running {
-                            "Running".to_owned()
-                        } else {
-                            self.pomodoro.phase.short_label().to_owned()
-                        },
-                        self.pomodoro.running,
-                    ),
                     BottomItem::System => {
                         let m = &self.system_metrics;
                         (
@@ -8038,599 +7548,6 @@ impl IslandApp {
         }
     }
 
-    fn render_discord_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.sync_discord_worker(ctx);
-        let s = self.config.scale;
-        let accent = self.effective_accent();
-        let text_col = self.text_color32();
-        let muted = self.muted_color32();
-        let is_light = self.is_light_surface();
-        let configured = !self.config.discord_client_id.trim().is_empty();
-        let dtx = self.discord.as_ref().map(|h| h.cmd_tx.clone());
-        let snap = self.discord_snap.clone();
-        let live_col = if snap.connected && snap.authenticated {
-            Color32::from_rgb(86, 196, 126)
-        } else if snap.desktop_detected {
-            Color32::from_rgb(232, 184, 92)
-        } else {
-            muted
-        };
-
-        let mut persist_cfg = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0 * s;
-            let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0 * s), Sense::hover());
-            ui.painter().circle_filled(
-                badge_rect.center(),
-                12.5 * s,
-                if snap.connected {
-                    scale_color_alpha(accent, 0.22)
-                } else {
-                    surface_tint(is_light, 18)
-                },
-            );
-            paint_icon(
-                ui.painter(),
-                badge_rect.shrink(4.5 * s),
-                IconKind::Discord,
-                if snap.connected { accent } else { muted },
-            );
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0 * s;
-                    ui.label(
-                        RichText::new("Discord")
-                            .font(ui_bold_font(11.5 * s))
-                            .color(text_col),
-                    );
-                    let handle = snap
-                        .username
-                        .as_deref()
-                        .filter(|u| !u.is_empty())
-                        .or_else(|| {
-                            (!self.config.discord_username.is_empty())
-                                .then_some(self.config.discord_username.as_str())
-                        });
-                    if let Some(user) = handle {
-                        ui.label(
-                            RichText::new(format!("@{user}"))
-                                .size(9.5 * s)
-                                .color(readable_brand_color_for_bg(accent, is_light)),
-                        );
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0 * s;
-                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(6.0 * s), Sense::hover());
-                    ui.painter().circle_filled(dr.center(), 2.6 * s, live_col);
-                    ui.add(
-                        egui::Label::new(RichText::new(&snap.status).size(9.2 * s).color(muted))
-                            .truncate(),
-                    );
-                });
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0 * s;
-                if configured {
-                    if (snap.authenticated || !self.config.discord_access_token.is_empty())
-                        && ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Logout").size(9.2 * s).color(muted),
-                                )
-                                .min_size(Vec2::new(48.0 * s, 22.0 * s))
-                                .fill(surface_tint(is_light, 12))
-                                .corner_radius(CornerRadius::same(7)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                    {
-                        self.config.discord_access_token.clear();
-                        self.config.discord_username.clear();
-                        persist_cfg = true;
-                        if let Some(tx) = &dtx {
-                            let _ = tx.send(crate::discord::DiscordCommand::Logout);
-                        }
-                    }
-                    let (lbl, fill, fg, cmd) = if snap.connected && snap.authenticated {
-                        (
-                            "Disconnect",
-                            surface_tint(is_light, 16),
-                            text_col,
-                            crate::discord::DiscordCommand::Disconnect,
-                        )
-                    } else if !snap.authenticated {
-                        (
-                            "Sign in",
-                            accent,
-                            contrast_fg(accent),
-                            crate::discord::DiscordCommand::LoginWithDiscord,
-                        )
-                    } else {
-                        (
-                            "Connect",
-                            accent,
-                            contrast_fg(accent),
-                            crate::discord::DiscordCommand::Connect,
-                        )
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(lbl).size(9.5 * s).color(fg))
-                                .min_size(Vec2::new(58.0 * s, 22.0 * s))
-                                .fill(fill)
-                                .corner_radius(CornerRadius::same(7)),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                        && let Some(tx) = &dtx
-                    {
-                        let _ = tx.send(cmd);
-                    }
-                }
-            });
-        });
-
-        ui.add_space(7.0 * s);
-
-        if !configured {
-            let full_w = ui.available_width().max(180.0);
-            let card_h = ui.available_height().max(90.0 * s);
-            let (card_r, _) = ui.allocate_exact_size(Vec2::new(full_w, card_h), Sense::hover());
-            ui.painter().rect_filled(
-                card_r,
-                CornerRadius::same((11.0 * s).round() as u8),
-                surface_tint(is_light, 10),
-            );
-            let mut inner_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("discord_unconfigured")
-                    .max_rect(card_r.shrink(12.0 * s)),
-            );
-            inner_ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0 * s;
-                let (em_r, _) = ui.allocate_exact_size(Vec2::splat(40.0 * s), Sense::hover());
-                ui.painter().circle_filled(
-                    em_r.center(),
-                    19.0 * s,
-                    scale_color_alpha(accent, 0.18),
-                );
-                paint_icon(
-                    ui.painter(),
-                    Rect::from_center_size(em_r.center(), Vec2::splat(19.0 * s)),
-                    IconKind::Discord,
-                    accent,
-                );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0 * s;
-                    ui.label(
-                        RichText::new("Link Discord OAuth & Auto-Link")
-                            .font(ui_bold_font(11.2 * s))
-                            .color(text_col),
-                    );
-                    render_aligned_wrapped_text(
-                        ui,
-                        if snap.desktop_detected {
-                            "Discord Desktop detected! Enter your Application Client ID to sign in via OAuth2 & auto-link voice."
-                        } else {
-                            "Enter your Discord Application Client ID below or in Features settings, then sign in with Discord."
-                        },
-                        FontId::proportional(9.4 * s),
-                        muted,
-                        (card_r.width() - 88.0 * s).max(120.0),
-                        egui::Align::Min,
-                    );
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0 * s;
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.config.discord_client_id)
-                                .desired_width((card_r.width() - 210.0 * s).max(110.0))
-                                .hint_text("Discord Client ID"),
-                        );
-                        if resp.changed() {
-                            persist_cfg = true;
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Settings")
-                                        .size(9.5 * s)
-                                        .color(contrast_fg(accent))
-                                        .strong(),
-                                )
-                                .min_size(Vec2::new(68.0 * s, 23.0 * s))
-                                .fill(accent)
-                                .corner_radius(CornerRadius::same(7)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.open_settings(SettingsTab::Features, ctx);
-                        }
-                    });
-                });
-            });
-            if persist_cfg {
-                let _ = self.config.save();
-                if let Some(tx) = &self.channels.daemon_tx {
-                    let _ = tx.send(UiToDaemon::ConfigSaved(self.config.clone()));
-                }
-            }
-            return;
-        }
-
-        let avail = ui.available_size();
-        let gap = 10.0 * s;
-        let left_w = ((avail.x - gap) * 0.58).max(170.0 * s);
-        let right_w = (avail.x - left_w - gap).max(110.0 * s);
-        let stage_h = avail.y.max(96.0 * s);
-        let danger_fg = if is_light {
-            Color32::from_rgb(176, 36, 46)
-        } else {
-            Color32::from_rgb(240, 118, 124)
-        };
-        let danger_bg = Color32::from_rgba_unmultiplied(206, 56, 66, 36);
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, stage_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    let ch_name = snap
-                        .channel_name
-                        .as_deref()
-                        .unwrap_or("No active voice channel");
-                    let guild_name =
-                        snap.guild_name
-                            .as_deref()
-                            .unwrap_or(if !snap.desktop_detected {
-                                "Start Discord Desktop to auto-link"
-                            } else if !snap.authenticated {
-                                "Sign in with Discord to sync voice"
-                            } else {
-                                "Join a voice channel in Discord"
-                            });
-                    let (ch_r, _) =
-                        ui.allocate_exact_size(Vec2::new(left_w, 42.0 * s), Sense::hover());
-                    ui.painter().rect_filled(
-                        ch_r,
-                        CornerRadius::same((10.0 * s).round() as u8),
-                        surface_tint(is_light, 12),
-                    );
-                    let hp_c = Pos2::new(ch_r.left() + 20.0 * s, ch_r.center().y);
-                    ui.painter().circle_filled(
-                        hp_c,
-                        11.5 * s,
-                        if snap.connected && snap.authenticated {
-                            scale_color_alpha(accent, 0.22)
-                        } else {
-                            surface_tint(is_light, 20)
-                        },
-                    );
-                    paint_icon(
-                        ui.painter(),
-                        Rect::from_center_size(hp_c, Vec2::splat(12.5 * s)),
-                        IconKind::Headphones,
-                        if snap.connected && snap.authenticated {
-                            accent
-                        } else {
-                            muted
-                        },
-                    );
-                    let ch_max_w = (ch_r.width() - 44.0 * s).max(60.0);
-                    let ch_font = ui_bold_font(10.8 * s);
-                    let clip_ch = truncate_with_ellipsis(ch_name, |t| {
-                        ui.painter()
-                            .layout_no_wrap(t.to_owned(), ch_font.clone(), text_col)
-                            .size()
-                            .x
-                            <= ch_max_w
-                    });
-                    let g_font = FontId::proportional(9.2 * s);
-                    let clip_g = truncate_with_ellipsis(guild_name, |t| {
-                        ui.painter()
-                            .layout_no_wrap(t.to_owned(), g_font.clone(), muted)
-                            .size()
-                            .x
-                            <= ch_max_w
-                    });
-                    ui.painter().text(
-                        Pos2::new(ch_r.left() + 38.0 * s, ch_r.center().y - 6.5 * s),
-                        Align2::LEFT_CENTER,
-                        clip_ch,
-                        ch_font,
-                        text_col,
-                    );
-                    ui.painter().text(
-                        Pos2::new(ch_r.left() + 38.0 * s, ch_r.center().y + 6.5 * s),
-                        Align2::LEFT_CENTER,
-                        clip_g,
-                        g_font,
-                        muted,
-                    );
-
-                    ui.add_space(6.0 * s);
-                    let voice_active =
-                        snap.connected && snap.authenticated && snap.channel_name.is_some();
-                    let dis_bg = surface_tint(is_light, 10);
-                    let dis_fg = scale_color_alpha(muted, 0.65);
-                    let b_gap = 6.0 * s;
-                    let w3 = ((left_w - b_gap * 2.0) / 3.0).max(52.0 * s);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = b_gap;
-                        let (mic_bg, mic_fg) = if !voice_active {
-                            (dis_bg, dis_fg)
-                        } else if snap.mic_on {
-                            (surface_tint(is_light, 16), text_col)
-                        } else {
-                            (danger_bg, danger_fg)
-                        };
-                        if ui
-                            .add_enabled(
-                                voice_active,
-                                egui::Button::new(
-                                    RichText::new(if snap.mic_on { "Mic On" } else { "Muted" })
-                                        .size(9.8 * s)
-                                        .strong()
-                                        .color(mic_fg),
-                                )
-                                .min_size(Vec2::new(w3, 27.0 * s))
-                                .fill(mic_bg)
-                                .corner_radius(CornerRadius::same(8)),
-                            )
-                            .on_hover_cursor(if voice_active {
-                                CursorIcon::PointingHand
-                            } else {
-                                CursorIcon::Default
-                            })
-                            .clicked()
-                            && let Some(tx) = &dtx
-                        {
-                            let _ = tx.send(crate::discord::DiscordCommand::ToggleMic);
-                        }
-                        let (aud_bg, aud_fg) = if !voice_active {
-                            (dis_bg, dis_fg)
-                        } else if snap.audio_on {
-                            (surface_tint(is_light, 16), text_col)
-                        } else {
-                            (danger_bg, danger_fg)
-                        };
-                        if ui
-                            .add_enabled(
-                                voice_active,
-                                egui::Button::new(
-                                    RichText::new(if snap.audio_on { "Audio" } else { "Deaf" })
-                                        .size(9.8 * s)
-                                        .strong()
-                                        .color(aud_fg),
-                                )
-                                .min_size(Vec2::new(w3, 27.0 * s))
-                                .fill(aud_bg)
-                                .corner_radius(CornerRadius::same(8)),
-                            )
-                            .on_hover_cursor(if voice_active {
-                                CursorIcon::PointingHand
-                            } else {
-                                CursorIcon::Default
-                            })
-                            .clicked()
-                            && let Some(tx) = &dtx
-                        {
-                            let _ = tx.send(crate::discord::DiscordCommand::ToggleAudio);
-                        }
-                        let (lv_bg, lv_fg) = if voice_active {
-                            (danger_bg, danger_fg)
-                        } else {
-                            (dis_bg, dis_fg)
-                        };
-                        if ui
-                            .add_enabled(
-                                voice_active,
-                                egui::Button::new(
-                                    RichText::new("Leave").size(9.8 * s).strong().color(lv_fg),
-                                )
-                                .min_size(Vec2::new(w3, 27.0 * s))
-                                .fill(lv_bg)
-                                .corner_radius(CornerRadius::same(8)),
-                            )
-                            .on_hover_cursor(if voice_active {
-                                CursorIcon::PointingHand
-                            } else {
-                                CursorIcon::Default
-                            })
-                            .clicked()
-                            && let Some(tx) = &dtx
-                        {
-                            let _ = tx.send(crate::discord::DiscordCommand::LeaveVoice);
-                        }
-                    });
-
-                    ui.add_space(5.0 * s);
-                    let w2 = ((left_w - b_gap) * 0.5).max(74.0 * s);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = b_gap;
-                        let auto_on = self.config.discord_auto_link;
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(if auto_on {
-                                        "Auto-link: On"
-                                    } else {
-                                        "Auto-link: Off"
-                                    })
-                                    .size(9.3 * s)
-                                    .color(if auto_on {
-                                        readable_brand_color_for_bg(accent, is_light)
-                                    } else {
-                                        muted
-                                    }),
-                                )
-                                .min_size(Vec2::new(w2, 24.0 * s))
-                                .fill(if auto_on {
-                                    scale_color_alpha(accent, 0.16)
-                                } else {
-                                    surface_tint(is_light, 12)
-                                })
-                                .corner_radius(CornerRadius::same(8)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.config.discord_auto_link = !self.config.discord_auto_link;
-                            persist_cfg = true;
-                        }
-                        let (sec_lbl, sec_fill, sec_fg, open_cfg) = if !snap.authenticated {
-                            ("Sign in w/ Discord", accent, contrast_fg(accent), false)
-                        } else if !snap.connected {
-                            ("Reconnect IPC", accent, contrast_fg(accent), false)
-                        } else {
-                            (
-                                "Discord Settings",
-                                surface_tint(is_light, 12),
-                                text_col,
-                                true,
-                            )
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(sec_lbl).size(9.3 * s).color(sec_fg),
-                                )
-                                .min_size(Vec2::new(w2, 24.0 * s))
-                                .fill(sec_fill)
-                                .corner_radius(CornerRadius::same(8)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            if open_cfg {
-                                self.open_settings(SettingsTab::Features, ctx);
-                            } else if let Some(tx) = &dtx {
-                                let cmd = if !snap.authenticated {
-                                    crate::discord::DiscordCommand::LoginWithDiscord
-                                } else {
-                                    crate::discord::DiscordCommand::Connect
-                                };
-                                let _ = tx.send(cmd);
-                            }
-                        }
-                    });
-                },
-            );
-
-            ui.add_space(gap);
-
-            let (mem_rect, _) = ui.allocate_exact_size(Vec2::new(right_w, stage_h), Sense::hover());
-            ui.painter().rect_filled(
-                mem_rect,
-                CornerRadius::same((10.0 * s).round() as u8),
-                surface_tint(is_light, 10),
-            );
-            let inner_mem = mem_rect.shrink2(Vec2::new(9.0 * s, 7.0 * s));
-            let mut m_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt("discord_members_panel")
-                    .max_rect(inner_mem)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            m_ui.set_clip_rect(mem_rect);
-            m_ui.set_max_width(inner_mem.width());
-            m_ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("In Voice")
-                        .font(ui_bold_font(9.8 * s))
-                        .color(text_col),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{}", snap.members.len()))
-                            .font(FontId::monospace(9.5 * s))
-                            .color(readable_brand_color_for_bg(accent, is_light)),
-                    );
-                });
-            });
-            m_ui.add_space(4.0 * s);
-            if snap.members.is_empty() {
-                let empty_msg = if !snap.desktop_detected {
-                    "Discord Desktop not detected. Auto-link connects as soon as Discord opens."
-                } else if !snap.authenticated {
-                    "Click Sign in to authorize OAuth2 & show voice members."
-                } else if !snap.connected {
-                    "Click Connect or enable Auto-link to sync your live Discord session."
-                } else if snap.channel_name.is_none() {
-                    "Join a voice channel in Discord to manage voice & see speakers."
-                } else {
-                    "No active speakers"
-                };
-                render_aligned_wrapped_text(
-                    &mut m_ui,
-                    empty_msg,
-                    FontId::proportional(9.1 * s),
-                    muted,
-                    inner_mem.width().max(60.0),
-                    egui::Align::Min,
-                );
-            } else {
-                egui::ScrollArea::vertical()
-                    .id_salt("discord_members_scroll")
-                    .max_height((mem_rect.height() - 32.0 * s).max(24.0))
-                    .auto_shrink([false, false])
-                    .show(&mut m_ui, |ui| {
-                        for member in &snap.members {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0 * s;
-                                let (dr, _) =
-                                    ui.allocate_exact_size(Vec2::splat(6.0 * s), Sense::hover());
-                                let dot_c = if member.deafened || member.muted {
-                                    danger_fg
-                                } else if member.speaking {
-                                    Color32::from_rgb(86, 196, 126)
-                                } else {
-                                    surface_tint(is_light, 26)
-                                };
-                                ui.painter().circle_filled(dr.center(), 2.6 * s, dot_c);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&member.username).size(9.6 * s).color(
-                                            if member.speaking && !member.muted {
-                                                text_col
-                                            } else {
-                                                muted
-                                            },
-                                        ),
-                                    )
-                                    .truncate(),
-                                );
-                                if member.deafened || member.muted {
-                                    let tag = if member.deafened { "D" } else { "M" };
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(tag)
-                                                    .font(FontId::monospace(8.2 * s))
-                                                    .color(danger_fg),
-                                            );
-                                        },
-                                    );
-                                }
-                            });
-                        }
-                    });
-            }
-        });
-
-        if persist_cfg {
-            let _ = self.config.save();
-            if let Some(tx) = &self.channels.daemon_tx {
-                let _ = tx.send(UiToDaemon::ConfigSaved(self.config.clone()));
-            }
-            self.sync_discord_worker(ctx);
-        }
-    }
-
     fn render_battery_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let accent = self.effective_accent();
         let text_col = self.text_color32();
@@ -10003,410 +8920,6 @@ impl IslandApp {
         }
     }
 
-    fn render_calendar_tab(&mut self, ui: &mut egui::Ui) {
-        use chrono::TimeZone;
-
-        let accent = self.effective_accent();
-        let text_col = self.text_color32();
-        let muted = self.muted_color32();
-        let is_light = self.is_light_surface();
-        let s = self.config.scale;
-        let now_utc = chrono::Utc::now().timestamp();
-        let today = chrono::Local::now().date_naive();
-        let (vy, vm) = self.calendar_view_ym;
-        let (first_offset, days_in_month) = calendar_month_cells(vy, vm);
-
-        let event_days: HashSet<u32> = self
-            .calendar_events
-            .iter()
-            .filter_map(|ev| chrono::Local.timestamp_opt(ev.start_utc, 0).single())
-            .filter_map(|dt| {
-                let d = dt.date_naive();
-                (d.year() == vy && d.month() == vm).then_some(d.day())
-            })
-            .collect();
-
-        let cal_configured = !self.config.google_calendar_ics_url.trim().is_empty()
-            || !self.config.google_oauth_refresh_token.trim().is_empty();
-
-        let avail_w = ui.available_width().max(260.0 * s);
-        let avail_h = ui.available_height().max(122.0 * s);
-        let gap = 10.0 * s;
-        let cal_w = (avail_w * 0.45).clamp(162.0 * s, 198.0 * s);
-        let right_w = (avail_w - cal_w - gap).max(140.0 * s);
-        let card_bg = surface_tint(is_light, 10);
-        let card_rad = CornerRadius::same((12.0 * s).round() as u8);
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-
-            // Left column: tactile matte month matrix.
-            let (cal_rect, _) = ui.allocate_exact_size(Vec2::new(cal_w, avail_h), Sense::hover());
-            ui.painter().rect_filled(cal_rect, card_rad, card_bg);
-            let cal_inner = cal_rect.shrink2(Vec2::new(9.0 * s, 7.0 * s));
-
-            let nav_h = 20.0 * s;
-            let prev_rect = Rect::from_min_size(cal_inner.min, Vec2::new(20.0 * s, nav_h));
-            let next_rect = Rect::from_min_size(
-                Pos2::new(cal_inner.right() - 20.0 * s, cal_inner.top()),
-                Vec2::new(20.0 * s, nav_h),
-            );
-            let prev_resp = ui
-                .interact(prev_rect, ui.scope_id().with("cal_prev"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            let next_resp = ui
-                .interact(next_rect, ui.scope_id().with("cal_next"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            if prev_resp.hovered() {
-                ui.painter()
-                    .circle_filled(prev_rect.center(), 9.0 * s, surface_tint(is_light, 18));
-            }
-            if next_resp.hovered() {
-                ui.painter()
-                    .circle_filled(next_rect.center(), 9.0 * s, surface_tint(is_light, 18));
-            }
-            paint_icon(
-                ui.painter(),
-                prev_rect.shrink(4.0 * s),
-                IconKind::ChevronLeft,
-                if prev_resp.hovered() { text_col } else { muted },
-            );
-            paint_icon(
-                ui.painter(),
-                next_rect.shrink(4.0 * s),
-                IconKind::ChevronRight,
-                if next_resp.hovered() { text_col } else { muted },
-            );
-
-            let off_today = vy != today.year()
-                || vm != today.month()
-                || self.calendar_selected_day.is_some();
-            let month_title = format!("{} {}", month_short_name(vm), vy);
-            let title_rect = Rect::from_min_max(
-                Pos2::new(prev_rect.right(), cal_inner.top()),
-                Pos2::new(next_rect.left(), cal_inner.top() + nav_h),
-            );
-            let title_resp = ui
-                .interact(title_rect, ui.scope_id().with("cal_today"), Sense::click())
-                .on_hover_text(if off_today {
-                    "Return to today"
-                } else {
-                    "Select today"
-                })
-                .on_hover_cursor(CursorIcon::PointingHand);
-            ui.painter().text(
-                title_rect.center(),
-                Align2::CENTER_CENTER,
-                month_title,
-                ui_bold_font(10.5 * s),
-                if title_resp.hovered() { accent } else { text_col },
-            );
-
-            if prev_resp.clicked() {
-                self.calendar_view_ym = step_year_month(vy, vm, -1);
-                self.calendar_selected_day = None;
-            } else if next_resp.clicked() {
-                self.calendar_view_ym = step_year_month(vy, vm, 1);
-                self.calendar_selected_day = None;
-            } else if title_resp.clicked() {
-                self.calendar_view_ym = (today.year(), today.month());
-                self.calendar_selected_day = Some((today.year(), today.month(), today.day()));
-            }
-
-            let wk_top = cal_inner.top() + nav_h + 4.0 * s;
-            let wk_h = 12.0 * s;
-            let cell_w = cal_inner.width() / 7.0;
-            for (i, wk) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
-                ui.painter().text(
-                    Pos2::new(
-                        cal_inner.left() + cell_w * (i as f32 + 0.5),
-                        wk_top + wk_h * 0.5,
-                    ),
-                    Align2::CENTER_CENTER,
-                    *wk,
-                    ui_bold_font(7.8 * s),
-                    muted,
-                );
-            }
-
-            let grid_top = wk_top + wk_h + 2.0 * s;
-            let row_h = ((cal_inner.bottom() - grid_top) / 6.0).clamp(12.0 * s, 21.0 * s);
-            for day in 1..=days_in_month {
-                let idx = first_offset + (day as usize - 1);
-                let col = (idx % 7) as f32;
-                let row = (idx / 7) as f32;
-                if row >= 6.0 {
-                    break;
-                }
-                let cell_rect = Rect::from_min_size(
-                    Pos2::new(cal_inner.left() + col * cell_w, grid_top + row * row_h),
-                    Vec2::new(cell_w, row_h),
-                );
-                let pill_sz =
-                    Vec2::new((cell_w - 2.0 * s).max(11.0), (row_h - 1.5 * s).max(11.0));
-                let pill_rect = Rect::from_center_size(cell_rect.center(), pill_sz);
-                let d_resp = ui
-                    .interact(
-                        cell_rect,
-                        ui.scope_id().with(("cal_day", day)),
-                        Sense::click(),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                let is_today = today.year() == vy && today.month() == vm && today.day() == day;
-                let is_selected = self.calendar_selected_day == Some((vy, vm, day));
-                let r_cr = CornerRadius::same(7);
-                if is_selected {
-                    ui.painter().rect_filled(pill_rect, r_cr, accent);
-                } else if is_today {
-                    ui.painter().rect_filled(
-                        pill_rect,
-                        r_cr,
-                        scale_color_alpha(accent, 0.22),
-                    );
-                } else if d_resp.hovered() {
-                    ui.painter()
-                        .rect_filled(pill_rect, r_cr, surface_tint(is_light, 20));
-                }
-                let sel_fg = contrast_fg(accent);
-                let has_dot = event_days.contains(&day);
-                let digit_offset = if has_dot { 1.5 * s } else { 0.4 * s };
-                ui.painter().text(
-                    pill_rect.center() - Vec2::new(0.0, digit_offset),
-                    Align2::CENTER_CENTER,
-                    day.to_string(),
-                    FontId::monospace(8.5 * s),
-                    if is_selected {
-                        sel_fg
-                    } else if is_today {
-                        readable_brand_color_for_bg(accent, is_light)
-                    } else {
-                        text_col
-                    },
-                );
-                if has_dot {
-                    ui.painter().circle_filled(
-                        Pos2::new(pill_rect.center().x, pill_rect.bottom() - 2.6 * s),
-                        1.45 * s,
-                        if is_selected {
-                            sel_fg
-                        } else {
-                            readable_brand_color_for_bg(accent, is_light)
-                        },
-                    );
-                }
-                if d_resp.clicked() {
-                    let target = (vy, vm, day);
-                    self.calendar_selected_day = if is_selected { None } else { Some(target) };
-                }
-            }
-
-            // Right column: schedule timetable + sync control.
-            ui.allocate_ui_with_layout(
-                Vec2::new(right_w, avail_h),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_clip_rect(ui.max_rect());
-                    ui.horizontal(|ui| {
-                        let right_title = if let Some((sy, sm, sd)) = self.calendar_selected_day {
-                            if sy == today.year() && sm == today.month() && sd == today.day() {
-                                format!("Today · {} {sd}", month_short_name(sm))
-                            } else {
-                                format!("{} {sd}", month_short_name(sm))
-                            }
-                        } else {
-                            "Upcoming".to_owned()
-                        };
-                        ui.label(
-                            RichText::new(right_title)
-                                .font(ui_bold_font(11.0 * s))
-                                .color(text_col),
-                        );
-                        if cal_configured {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if icon_button(
-                                    ui,
-                                    IconKind::Refresh,
-                                    Vec2::splat(22.0 * s),
-                                    11.5 * s,
-                                    text_col,
-                                    surface_tint(is_light, 16),
-                                    CornerRadius::same(7),
-                                )
-                                .on_hover_text("Sync calendar")
-                                .clicked()
-                                {
-                                    let _ = self
-                                        .channels
-                                        .calendar_cmd_tx
-                                        .send(CalendarCommand::Refresh);
-                                }
-                            });
-                        }
-                    });
-                    ui.add_space(5.0 * s);
-
-                    let shown_events: Vec<&CalendarEvent> =
-                        if let Some((sy, sm, sd)) = self.calendar_selected_day {
-                            self.calendar_events
-                                .iter()
-                                .filter(|ev| {
-                                    chrono::Local
-                                        .timestamp_opt(ev.start_utc, 0)
-                                        .single()
-                                        .is_some_and(|dt| {
-                                            let d = dt.date_naive();
-                                            d.year() == sy && d.month() == sm && d.day() == sd
-                                        })
-                                })
-                                .take(6)
-                                .collect()
-                        } else {
-                            upcoming_events(&self.calendar_events, now_utc, 5)
-                        };
-
-                    if !cal_configured && shown_events.is_empty() {
-                        let (empty_r, _) = ui.allocate_exact_size(
-                            Vec2::new(right_w, (avail_h - 32.0 * s).max(74.0 * s)),
-                            Sense::hover(),
-                        );
-                        ui.painter().rect_filled(
-                            empty_r,
-                            CornerRadius::same(10),
-                            surface_tint(is_light, 10),
-                        );
-                        let mut e_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .id_salt("calendar_empty_prompt")
-                                .max_rect(empty_r.shrink(10.0 * s)),
-                        );
-                        e_ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0 * s;
-                            ui.label(
-                                RichText::new("No calendar connected")
-                                    .font(ui_bold_font(10.5 * s))
-                                    .color(text_col),
-                            );
-                            render_aligned_wrapped_text(
-                                ui,
-                                "Connect Google Calendar or a private .ics feed to track upcoming events here.",
-                                FontId::proportional(9.5 * s),
-                                muted,
-                                (empty_r.width() - 20.0 * s).max(80.0),
-                                egui::Align::Min,
-                            );
-                            ui.add_space(2.0 * s);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Connect Calendar")
-                                            .size(9.8 * s)
-                                            .strong()
-                                            .color(contrast_fg(accent)),
-                                    )
-                                    .min_size(Vec2::new(112.0 * s, 23.0 * s))
-                                    .fill(accent)
-                                    .corner_radius(CornerRadius::same(8)),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.open_settings(SettingsTab::Calendar, ui.ctx());
-                            }
-                        });
-                    } else if shown_events.is_empty() {
-                        ui.add_space(8.0 * s);
-                        ui.label(
-                            RichText::new(if self.calendar_selected_day.is_some() {
-                                "No events on this day"
-                            } else {
-                                "Clear schedule ahead"
-                            })
-                            .font(FontId::proportional(10.5 * s))
-                            .color(muted),
-                        );
-                    } else {
-                        egui::ScrollArea::vertical()
-                            .id_salt("calendar_agenda_scroll")
-                            .max_height((avail_h - 30.0 * s).max(40.0))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0 * s;
-                                for ev in shown_events {
-                                    let row_w = ui.available_width();
-                                    let (rr, _) = ui.allocate_exact_size(
-                                        Vec2::new(row_w, 26.0 * s),
-                                        Sense::hover(),
-                                    );
-                                    let soon = ev.start_utc >= now_utc - 60
-                                        && ev.start_utc <= now_utc + 1800;
-                                    ui.painter().rect_filled(
-                                        rr,
-                                        CornerRadius::same(8),
-                                        if soon {
-                                            scale_color_alpha(accent, 0.14)
-                                        } else {
-                                            surface_tint(is_light, 10)
-                                        },
-                                    );
-                                    let time_txt = format_local_time(ev.start_utc);
-                                    let time_w = 38.0 * s;
-                                    let cd_txt = format_countdown(ev.start_utc, ev.end_utc, now_utc);
-                                    let cd_w = 46.0 * s;
-                                    let soon_fg = readable_brand_color_for_bg(accent, is_light);
-                                    ui.painter().text(
-                                        Pos2::new(rr.left() + 8.0 * s, rr.center().y),
-                                        Align2::LEFT_CENTER,
-                                        time_txt,
-                                        FontId::monospace(9.0 * s),
-                                        if soon { soon_fg } else { text_col },
-                                    );
-                                    let sum_max = (rr.width() - time_w - cd_w - 14.0 * s).max(40.0);
-                                    let sum_font = FontId::proportional(10.2 * s);
-                                    let shown_sum = truncate_with_ellipsis(&ev.summary, |t| {
-                                        ui.painter()
-                                            .layout_no_wrap(
-                                                t.to_owned(),
-                                                sum_font.clone(),
-                                                text_col,
-                                            )
-                                            .size()
-                                            .x
-                                            <= sum_max
-                                    });
-                                    ui.painter().text(
-                                        Pos2::new(rr.left() + 8.0 * s + time_w, rr.center().y),
-                                        Align2::LEFT_CENTER,
-                                        shown_sum,
-                                        sum_font,
-                                        text_col,
-                                    );
-                                    let cd_box = Rect::from_min_max(
-                                        Pos2::new(rr.right() - cd_w - 6.0 * s, rr.top() + 4.0 * s),
-                                        Pos2::new(rr.right() - 6.0 * s, rr.bottom() - 4.0 * s),
-                                    );
-                                    ui.painter().rect_filled(
-                                        cd_box,
-                                        CornerRadius::same(6),
-                                        if soon {
-                                            scale_color_alpha(accent, 0.22)
-                                        } else {
-                                            surface_tint(is_light, 16)
-                                        },
-                                    );
-                                    ui.painter().text(
-                                        cd_box.center(),
-                                        Align2::CENTER_CENTER,
-                                        cd_txt,
-                                        FontId::monospace(8.6 * s),
-                                        if soon { soon_fg } else { muted },
-                                    );
-                                }
-                            });
-                    }
-                },
-            );
-        });
-    }
 }
 
 fn clock_display_parts(config: &Config) -> (String, Option<String>) {
@@ -12014,11 +10527,6 @@ fn aligned_galley_x(origin: f32, available: f32, content: f32, align: egui::Alig
     origin + (available - content).max(0.0) * align.to_factor()
 }
 
-fn retain_recent_alerts(alerts: &mut HashSet<(String, i64)>, now_utc: i64) {
-    let cutoff = now_utc - ALERT_RETENTION_SECS;
-    alerts.retain(|(_, start_utc)| *start_utc >= cutoff);
-}
-
 /// Underdamped harmonic spring step (macOS/iOS Dynamic Island style bounce) with sub-stepping.
 fn step_spring(pos: f32, vel: f32, target: f32, omega: f32, zeta: f32, dt: f32) -> (f32, f32) {
     const SUBSTEPS: usize = 4;
@@ -13053,40 +11561,6 @@ fn format_notif_age(now_unix: u64, ts_unix: u64) -> String {
         format!("{}h", diff / 3600)
     } else {
         format!("{}d", diff / 86_400)
-    }
-}
-
-fn calendar_month_cells(year: i32, month: u32) -> (usize, u32) {
-    let first = chrono::NaiveDate::from_ymd_opt(year, month, 1)
-        .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
-    let (ny, nm) = step_year_month(year, month, 1);
-    let last_day = chrono::NaiveDate::from_ymd_opt(ny, nm, 1)
-        .and_then(|d| d.pred_opt())
-        .map_or(30, |d| d.day());
-    (first.weekday().num_days_from_monday() as usize, last_day)
-}
-
-fn step_year_month(year: i32, month: u32, delta_months: i32) -> (i32, u32) {
-    let total = year * 12 + (month as i32 - 1) + delta_months;
-    let ny = total.div_euclid(12);
-    let nm = total.rem_euclid(12) as u32 + 1;
-    (ny, nm)
-}
-
-fn month_short_name(month: u32) -> &'static str {
-    match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        _ => "Dec",
     }
 }
 
@@ -14126,16 +12600,6 @@ mod tests {
     }
 
     #[test]
-    fn alerted_events_are_pruned_to_the_retention_window() {
-        let mut alerts = HashSet::new();
-        alerts.insert(("old".to_owned(), 100));
-        alerts.insert(("recent".to_owned(), 1_000_000));
-        retain_recent_alerts(&mut alerts, 1_000_000);
-        assert!(!alerts.iter().any(|(name, _)| name == "old"));
-        assert!(alerts.iter().any(|(name, _)| name == "recent"));
-    }
-
-    #[test]
     fn notch_surface_mesh_has_valid_indices_and_bounds() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(164.0, 30.0));
         let mesh = build_notch_surface_mesh(
@@ -14507,12 +12971,6 @@ mod tests {
         assert!((slots8[0].1.width() - slots8[7].1.width()).abs() < 1.0);
         assert!(slots8[4].1.top() > slots8[0].1.bottom());
 
-        let (offset, days) = calendar_month_cells(2026, 2);
-        assert_eq!(days, 28);
-        assert!(offset < 7);
-        assert_eq!(step_year_month(2026, 1, -1), (2025, 12));
-        assert_eq!(step_year_month(2026, 12, 1), (2027, 1));
-
         assert!((mascot_blink_open_factor(0.0) - 1.0).abs() < f32::EPSILON);
         assert!(mascot_blink_open_factor(80.0) < 0.15);
         assert!((mascot_blink_open_factor(170.0) - 1.0).abs() < f32::EPSILON);
@@ -14819,10 +13277,6 @@ mod tests {
             Some(IdleDisplayMode::Lyrics)
         );
         assert_eq!(
-            IslandTab::Calendar.idle_mode_override(),
-            Some(IdleDisplayMode::NextEvent)
-        );
-        assert_eq!(
             IslandTab::Pomodoro.idle_mode_override(),
             Some(IdleDisplayMode::Pomodoro)
         );
@@ -14838,7 +13292,6 @@ mod tests {
             IslandTab::Notifications,
             IslandTab::Controls,
             IslandTab::Screenshot,
-            IslandTab::Discord,
         ] {
             assert_eq!(clock_tab.idle_mode_override(), Some(IdleDisplayMode::Clock));
         }
@@ -14846,14 +13299,12 @@ mod tests {
         let (_tx, rx) = mpsc::channel();
         let (l_tx, _l_rx) = mpsc::channel();
         let (m_tx, _m_rx) = mpsc::channel();
-        let (c_tx, _c_rx) = mpsc::channel();
         let mut app = IslandApp::new(
             cfg,
             AppChannels {
                 event_rx: rx,
                 lyrics_req_tx: l_tx,
                 media_cmd_tx: m_tx,
-                calendar_cmd_tx: c_tx,
                 ui_ctrl_rx: None,
                 daemon_tx: None,
                 sysmon_cmd_tx: None,

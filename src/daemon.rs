@@ -1,13 +1,9 @@
-use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, ExitCode};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::calendar::{
-    self, CalendarCommand, CalendarEvent, format_countdown, format_local_time, upcoming_events,
-};
 use crate::config::{Config, KaraokeLyricMode};
 use crate::ipc::{
     DaemonSnapshot, DaemonToUi, IpcLyricsData, IpcMediaTrack, UiToDaemon, read_msg, write_msg,
@@ -33,9 +29,6 @@ struct DaemonState {
     lyrics: LyricsData,
     lyrics_key: Option<(String, String)>,
     lyrics_had_duration: bool,
-    calendar_events: Vec<CalendarEvent>,
-    calendar_status: String,
-    alerted_events: HashSet<(String, i64)>,
     pomodoro: PomodoroTimer,
     fullscreen: FullscreenState,
     test_notif_seq: u32,
@@ -67,9 +60,6 @@ impl DaemonState {
             lyrics: LyricsData::NotFound,
             lyrics_key: None,
             lyrics_had_duration: false,
-            calendar_events: Vec::new(),
-            calendar_status: "Idle".to_owned(),
-            alerted_events: HashSet::new(),
             pomodoro,
             fullscreen: FullscreenState::default(),
             test_notif_seq: 0,
@@ -110,8 +100,6 @@ impl DaemonState {
             media: self.media.as_ref().map(IpcMediaTrack::from),
             lyrics: IpcLyricsData::from(&self.lyrics),
             lyrics_key: self.lyrics_key.clone(),
-            calendar_events: self.calendar_events.clone(),
-            calendar_status: self.calendar_status.clone(),
             fullscreen: self.fullscreen.clone(),
             open_settings,
             test_notification,
@@ -291,19 +279,12 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
     let (event_tx, event_rx) = mpsc::channel();
     let (lyrics_req_tx, lyrics_req_rx) = mpsc::channel();
     let (media_cmd_tx, media_cmd_rx) = mpsc::channel();
-    let (calendar_cmd_tx, calendar_cmd_rx) = mpsc::channel();
 
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     platform::spawn_listener(event_tx.clone(), wake.clone());
     platform::spawn_media_listener(event_tx.clone(), media_cmd_rx, wake.clone());
     platform::spawn_fullscreen_watcher(event_tx.clone(), wake.clone());
     lyrics::spawn_lyrics_worker(lyrics_req_rx, event_tx.clone(), wake.clone());
-    calendar::spawn_calendar_worker(
-        config.google_calendar_ics_url.clone(),
-        calendar_cmd_rx,
-        event_tx,
-        wake,
-    );
 
     let mut daemon = DaemonState::new(config, tray, demo_mode);
     daemon.sync_tray();
@@ -393,18 +374,6 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
                         });
                     }
                 }
-                PlatformEvent::CalendarUpdated(res) => {
-                    match &res {
-                        Ok(events) => {
-                            daemon.calendar_status = format!("Synced ({} events)", events.len());
-                            daemon.calendar_events = events.clone();
-                        }
-                        Err(err) => {
-                            daemon.calendar_status = err.clone();
-                        }
-                    }
-                    daemon.send_to_ui(&DaemonToUi::CalendarUpdated(res));
-                }
                 PlatformEvent::SystemMetrics(_) => {}
             }
         }
@@ -414,14 +383,10 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
                 UiToDaemon::MediaCommand(cmd) => {
                     let _ = media_cmd_tx.send(cmd);
                 }
-                UiToDaemon::CalendarCommand(cmd) => {
-                    let _ = calendar_cmd_tx.send(cmd);
-                }
                 UiToDaemon::LyricsRequest(req) => {
                     let _ = lyrics_req_tx.send(req);
                 }
                 UiToDaemon::ConfigSaved(cfg) => {
-                    let prev_url = daemon.config.google_calendar_ics_url.clone();
                     let prev_autostart = daemon.config.start_with_os;
                     let prev_lyric_opts = (
                         daemon.config.show_lyrics,
@@ -461,11 +426,6 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
                         } else {
                             daemon.lyrics = LyricsData::NotFound;
                         }
-                    }
-                    if daemon.config.google_calendar_ics_url != prev_url {
-                        let _ = calendar_cmd_tx.send(CalendarCommand::SetUrl(
-                            daemon.config.google_calendar_ics_url.clone(),
-                        ));
                     }
                     if let Err(err) = daemon.config.save() {
                         eprintln!("Failed to save config from UI: {err}");
@@ -552,35 +512,6 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
         }
 
         daemon.state.tick(now);
-
-        if daemon.config.show_calendar && !daemon.calendar_events.is_empty() {
-            let now_utc = chrono::Utc::now().timestamp();
-            let mut due_alerts = Vec::new();
-            for ev in upcoming_events(&daemon.calendar_events, now_utc, 3) {
-                let secs_until = ev.start_utc - now_utc;
-                if (0..=300).contains(&secs_until) {
-                    let key = (ev.summary.clone(), ev.start_utc);
-                    if daemon.alerted_events.insert(key) {
-                        due_alerts.push(NotificationItem {
-                            id: format!("cal-{}-{}", ev.start_utc, ev.summary),
-                            app_name: "Google Calendar".to_owned(),
-                            title: ev.summary.clone(),
-                            body: format!(
-                                "{} • {}",
-                                format_local_time(ev.start_utc),
-                                format_countdown(ev.start_utc, ev.end_utc, now_utc)
-                            ),
-                            icon_rgba: None,
-                            timestamp: now_utc.max(0) as u64,
-                        });
-                    }
-                }
-            }
-            for item in due_alerts {
-                daemon.state.push_notification(item.clone(), now);
-                daemon.send_to_ui(&DaemonToUi::Notification(item));
-            }
-        }
 
         if let Some(finished_phase) = daemon.pomodoro.tick(now) {
             let (title, body) = match finished_phase {

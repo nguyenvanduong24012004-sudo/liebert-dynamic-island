@@ -1,14 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod battery;
-mod calendar;
-mod calendar_types;
 mod clock;
 mod clock_light;
 mod config;
 mod controls;
 mod daemon;
-mod discord;
 mod ipc;
 mod lyrics;
 mod net;
@@ -20,7 +17,6 @@ mod sysmon;
 mod tray;
 mod tz;
 mod ui;
-mod updater;
 
 use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
@@ -31,7 +27,6 @@ use std::time::Duration;
 #[cfg(not(windows))]
 use eframe::egui;
 
-use crate::calendar::CalendarCommand;
 #[cfg(any(windows, target_os = "linux"))]
 use crate::config::Config;
 use crate::ipc::{DaemonSnapshot, DaemonToUi, UiToDaemon, read_msg, write_msg};
@@ -186,7 +181,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
     let (ui_ctrl_tx, ui_ctrl_rx) = mpsc::channel::<UiControlEvent>();
     let (lyrics_req_tx, lyrics_req_rx) = mpsc::channel::<LyricsRequest>();
     let (media_cmd_tx, media_cmd_rx) = mpsc::channel::<MediaCommand>();
-    let (calendar_cmd_tx, calendar_cmd_rx) = mpsc::channel::<CalendarCommand>();
     let (daemon_tx, daemon_rx) = mpsc::channel::<UiToDaemon>();
     let (sysmon_cmd_tx, sysmon_cmd_rx) = mpsc::channel::<crate::sysmon::SysmonCommand>();
     let sysmon_event_tx = event_tx.clone();
@@ -233,9 +227,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
                                 lyrics: LyricsData::from(lyrics),
                             });
                         }
-                        DaemonToUi::CalendarUpdated(res) => {
-                            let _ = event_tx.send(PlatformEvent::CalendarUpdated(res));
-                        }
                         DaemonToUi::ConfigUpdated(cfg) => {
                             let _ = ui_ctrl_tx.send(UiControlEvent::ConfigUpdated(Box::new(cfg)));
                         }
@@ -278,13 +269,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
                         }
                         sent_any = true;
                     }
-                    while let Ok(cmd) = calendar_cmd_rx.try_recv() {
-                        if write_msg(&mut writer_stream, &UiToDaemon::CalendarCommand(cmd)).is_err()
-                        {
-                            return;
-                        }
-                        sent_any = true;
-                    }
                     while let Ok(msg) = daemon_rx.try_recv() {
                         if write_msg(&mut writer_stream, &msg).is_err() {
                             return;
@@ -320,7 +304,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
             event_rx,
             lyrics_req_tx,
             media_cmd_tx,
-            calendar_cmd_tx,
             ui_ctrl_rx: Some(ui_ctrl_rx),
             daemon_tx: Some(daemon_tx),
             sysmon_cmd_tx: Some(sysmon_cmd_tx),
@@ -402,7 +385,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
                         event_rx,
                         lyrics_req_tx,
                         media_cmd_tx,
-                        calendar_cmd_tx,
                         ui_ctrl_rx: Some(ui_ctrl_rx),
                         daemon_tx: Some(daemon_tx),
                         sysmon_cmd_tx: Some(sysmon_cmd_tx),
