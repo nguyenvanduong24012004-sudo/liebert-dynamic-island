@@ -247,13 +247,17 @@ fn navigate_tab(current: IslandTab, direction: i32, config: &Config) -> IslandTa
 /// Expanded Game Guide card height while the docked browser tab is visible.
 const GUIDE_BROWSER_CARD_HEIGHT: f32 = 452.0;
 
+/// Height of the tallest card that can still appear (System tab with storage expanded is 356);
+/// sets the fixed window canvas, so a smaller value means fewer pixels to draw and upload.
+const CANVAS_CARD_HEIGHT: f32 = 360.0;
+
 pub fn permanent_canvas_size(config: &Config) -> Vec2 {
     let s = config.scale;
     let ear_pad = (12.0 * s).ceil() * 2.0;
     let max_card_w = config.expanded_width.max(468.0);
     Vec2::new(
         (max_card_w * s + ear_pad).ceil(),
-        (GUIDE_BROWSER_CARD_HEIGHT * s + config.top_offset_px.max(12.0)).ceil(),
+        (CANVAS_CARD_HEIGHT * s + config.top_offset_px.max(12.0)).ceil(),
     )
 }
 
@@ -2809,6 +2813,12 @@ impl IslandApp {
         let privacy_pulse = visible
             && !self.state.paused
             && (self.system_metrics.mic_active || self.system_metrics.camera_active);
+        // Collapsed, not hovered, no notification: nothing changes except the clock, so the
+        // island can sleep much longer between redraws. Clicks and mouse moves still wake it.
+        let quiet_idle = self.state.visual == IslandVisualState::Idle
+            && !self.state.hovered
+            && self.state.active.is_none()
+            && !mascot_shown;
         let mut repaint_after = if animating
             || morphing
             || vis_animating
@@ -2837,8 +2847,16 @@ impl IslandApp {
             Duration::from_millis(45)
         } else if mascot_shown {
             Duration::from_millis(90)
-        } else if playing_lyrics || showing_live_seconds || pomodoro_running {
+        } else if playing_lyrics {
             Duration::from_millis(250)
+        } else if showing_live_seconds || pomodoro_running {
+            if quiet_idle {
+                // Sleep until just after the next whole second.
+                let ms = u64::from(chrono::Local::now().timestamp_subsec_millis());
+                Duration::from_millis((1010 - ms).clamp(30, 1000))
+            } else {
+                Duration::from_millis(250)
+            }
         } else if let Some(deadline) = self
             .state
             .next_deadline()
@@ -2846,9 +2864,11 @@ impl IslandApp {
         {
             deadline
                 .saturating_duration_since(now)
-                .min(Duration::from_millis(80))
+                .min(Duration::from_millis(if quiet_idle { 250 } else { 80 }))
         } else if let Some(demo_at) = self.demo_deadline {
             demo_at.saturating_duration_since(now)
+        } else if quiet_idle {
+            Duration::from_millis(500)
         } else {
             Duration::from_millis(80)
         };
