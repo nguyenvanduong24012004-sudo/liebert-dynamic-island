@@ -1105,25 +1105,9 @@ mod imp {
                 None
             };
 
-            let (net_down_bps, net_up_bps) = if collect_net {
-                if let Some((rx, tx)) = read_net_totals() {
-                    let speeds = if let Some((prx, ptx, pat)) = self.prev_net {
-                        let dt = now.duration_since(pat).as_secs_f64().max(0.05);
-                        let down = (rx.saturating_sub(prx) as f64 / dt) as u64;
-                        let up = (tx.saturating_sub(ptx) as f64 / dt) as u64;
-                        (down, up)
-                    } else {
-                        (0, 0)
-                    };
-                    self.prev_net = Some((rx, tx, now));
-                    speeds
-                } else {
-                    (0, 0)
-                }
-            } else {
-                self.prev_net = None;
-                (0, 0)
-            };
+            // Network speed readout removed (unused): no adapter polling.
+            self.prev_net = None;
+            let (net_down_bps, net_up_bps) = (0u64, 0u64);
 
             let mut cpu_temp_c: Option<f32> = None;
             if let Some(therm) = self.pdh_thermal.as_mut() {
@@ -1147,27 +1131,15 @@ mod imp {
                 cpu_temp_c = best_temp;
             }
 
-            let fg = crate::platform::snapshot_foreground();
             let mut gpu_pct: Option<f32> = None;
-            let mut fg_pid_gpu_pct: Option<f32> = None;
-            let mut saw_gpu_sample = false;
             if let Some(gpu_counter) = self.pdh_gpu_util.as_mut() {
                 let mut by_luid: HashMap<String, f64> = HashMap::new();
-                let mut pid_sum = 0.0f64;
-                let mut pid_seen = false;
                 if gpu_counter.sample_array(PDH_FMT_DOUBLE, |name, val| {
                     let v = unsafe { val.Anonymous.doubleValue };
                     if v.is_finite() && v >= 0.0 {
-                        saw_gpu_sample = true;
                         *by_luid
                             .entry(extract_luid_key(name).to_owned())
                             .or_default() += v;
-                        if let Some(target_pid) = fg.pid
-                            && extract_pid_from_gpu_instance(name) == Some(target_pid)
-                        {
-                            pid_sum += v;
-                            pid_seen = true;
-                        }
                     }
                 }) {
                     gpu_pct = by_luid
@@ -1176,24 +1148,15 @@ mod imp {
                             Some(acc.map_or(v, |prev| prev.max(v)))
                         })
                         .map(|v| (v as f32).clamp(0.0, 100.0));
-                    if pid_seen {
-                        fg_pid_gpu_pct = Some((pid_sum as f32).clamp(0.0, 100.0));
-                    }
                 }
             }
-            // Refresh wildcard PDH GPU Engine query periodically if a newly launched .exe game
-            // isn't appearing in the existing counter instance snapshot.
-            if (!saw_gpu_sample || (fg.pid.is_some() && fg_pid_gpu_pct.is_none()))
-                && !crate::platform::is_known_non_game_app(&fg.app_name)
-            {
-                self.pdh_gpu_refresh_ticks = self.pdh_gpu_refresh_ticks.saturating_add(1);
-                if self.pdh_gpu_refresh_ticks >= 12 {
-                    self.pdh_gpu_refresh_ticks = 0;
-                    self.pdh_gpu_util =
-                        PdhCounter::new(w!("\\GPU Engine(*engtype_3D)\\Utilization Percentage"));
-                }
-            } else {
+            // The wildcard GPU Engine query only lists processes that existed when it was
+            // created, so rebuild it now and then (it used to be rebuilt every 12 samples).
+            self.pdh_gpu_refresh_ticks = self.pdh_gpu_refresh_ticks.saturating_add(1);
+            if self.pdh_gpu_refresh_ticks >= 60 {
                 self.pdh_gpu_refresh_ticks = 0;
+                self.pdh_gpu_util =
+                    PdhCounter::new(w!("\\GPU Engine(*engtype_3D)\\Utilization Percentage"));
             }
 
             let mut gpu_vram_used_mb: Option<f32> = None;
@@ -1213,7 +1176,7 @@ mod imp {
             let mut gpu_temp_c: Option<f32> = None;
 
             let nv = match self.nvidia_cache {
-                Some((cached, at)) if now.duration_since(at) < Duration::from_secs(3) => {
+                Some((cached, at)) if now.duration_since(at) < Duration::from_secs(10) => {
                     Some(cached)
                 }
                 _ => {
@@ -1236,78 +1199,16 @@ mod imp {
                 gpu_vram_total_mb = nv.vram_total_mb.or(gpu_vram_total_mb);
             }
 
-            let rtss_sample = read_rtss_sample(fg.pid, &fg.app_name);
-            let non_game = crate::platform::is_known_non_game_app(&fg.app_name);
-            let rtss_matched = rtss_sample.is_some_and(|(_, _, rpid)| {
-                fg.pid == Some(rpid) || (!non_game && (fg.exclusive || fg.windowed))
-            });
-            let exe_rendering_3d = !non_game
-                && (fg_pid_gpu_pct.is_some_and(|g| g >= 3.0)
-                    || ((fg.exclusive || fg.windowed) && gpu_pct.is_some_and(|g| g >= 8.0))
-                    || (fg.app_name.to_ascii_lowercase().ends_with(".exe")
-                        && gpu_pct.is_some_and(|g| g >= 10.0)));
-            let game_active = fg.is_game || rtss_matched || exe_rendering_3d;
-            let mut game_name = String::new();
-            let mut fps = None;
-            let mut fps_avg = None;
-            let mut fps_min = None;
-            let mut fps_max = None;
-            let mut frametime_ms = None;
-            let mut fps_source = String::new();
-
-            if game_active {
-                game_name = fg.app_name.clone();
-                if self.last_game_pid != fg.pid {
-                    self.last_game_pid = fg.pid;
-                    self.fps_tracker.reset();
-                    self.prev_dwm_sample = None;
-                }
-                if let Some((rtss_fps, rtss_ft, _)) = rtss_sample {
-                    self.fps_tracker.record_sampled(now, rtss_fps, rtss_ft);
-                    fps_source = "RTSS".to_owned();
-                } else if let Some(curr_dwm) = read_dwm_timing_sample() {
-                    if let Some((prev_dwm, prev_at)) = self.prev_dwm_sample {
-                        let dt = now.duration_since(prev_at).as_secs_f32();
-                        let df = if curr_dwm.frames_displayed > prev_dwm.frames_displayed {
-                            curr_dwm.frames_displayed - prev_dwm.frames_displayed
-                        } else if curr_dwm.dx_presents > prev_dwm.dx_presents {
-                            curr_dwm.dx_presents - prev_dwm.dx_presents
-                        } else {
-                            curr_dwm
-                                .frames_complete
-                                .saturating_sub(prev_dwm.frames_complete)
-                        };
-                        if dt >= 0.12 && df > 0 {
-                            let sampled_fps = df as f32 / dt;
-                            if sampled_fps >= 1.5 {
-                                self.fps_tracker.record_sampled(
-                                    now,
-                                    sampled_fps,
-                                    1000.0 / sampled_fps,
-                                );
-                            }
-                        }
-                    }
-                    self.prev_dwm_sample = Some((curr_dwm, now));
-                    if fps_source.is_empty() {
-                        fps_source = "DWM".to_owned();
-                    }
-                }
-                if let Some((c, a, mn, mx, ft)) = self.fps_tracker.summarize(now) {
-                    fps = Some(c);
-                    fps_avg = Some(a);
-                    fps_min = Some(mn);
-                    fps_max = Some(mx);
-                    frametime_ms = Some(ft);
-                }
-            } else {
-                self.last_game_pid = None;
-                self.prev_dwm_sample = None;
-                self.fps_tracker.reset();
-            }
-
-            let (mic_active, camera_active) =
-                cached_privacy(&mut self.privacy_cache, detect_privacy_activity);
+            // Game/FPS tracking and mic/camera indicators removed (unused).
+            let game_active = false;
+            let game_name = String::new();
+            let fps: Option<f32> = None;
+            let fps_avg: Option<f32> = None;
+            let fps_min: Option<f32> = None;
+            let fps_max: Option<f32> = None;
+            let frametime_ms: Option<f32> = None;
+            let fps_source = String::new();
+            let (mic_active, camera_active) = (false, false);
             SystemMetrics {
                 cpu_pct,
                 cpu_temp_c,
