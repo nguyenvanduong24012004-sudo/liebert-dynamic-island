@@ -303,16 +303,17 @@ pub fn spawn_listener(tx: mpsc::Sender<PlatformEvent>, on_wake: Arc<dyn Fn() + S
                 Ok(())
             });
 
-            // Fallback 2s polling catches toasts reliably on unpackaged Win32 executables
-            // where WinRT NotificationChanged callbacks may not fire without a CoreDispatcher.
-            // (Was 500ms; 2s costs a quarter of the idle CPU and a toast shows at most 2s late.)
+            // Fallback polling catches toasts on unpackaged Win32 executables where WinRT
+            // NotificationChanged callbacks may not fire without a CoreDispatcher.
+            // (Was 500ms. Now 30s: far fewer calls to Windows, but a toast can reach the island
+            // up to 30s late unless the callback fires.)
             let _token = listener.NotificationChanged(&handler).ok();
 
             let _ = tx.send(PlatformEvent::Status(ListenerStatus::Listening));
             on_wake();
 
             loop {
-                match sig_rx.recv_timeout(Duration::from_millis(2000)) {
+                match sig_rx.recv_timeout(Duration::from_secs(30)) {
                     Ok(()) => while sig_rx.try_recv().is_ok() {},
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
