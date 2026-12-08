@@ -2336,7 +2336,9 @@ pub fn spawn_sysmon_worker(
                 } else if enabled {
                     Duration::from_millis(interval_ms)
                 } else {
-                    Duration::from_secs(4)
+                    // Monitor off: only keep battery data fresh. Opening the System/Battery view
+                    // sends SetConfig, which wakes this wait and samples immediately.
+                    Duration::from_secs(30)
                 };
 
                 match cmd_rx.recv_timeout(wait) {

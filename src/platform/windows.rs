@@ -921,7 +921,7 @@ pub fn spawn_fullscreen_watcher(
             let _ = tx.send(PlatformEvent::Fullscreen(last_fs.clone()));
             on_wake();
             loop {
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_millis(500));
                 let fs = detect_fullscreen_state();
                 super::update_foreground_cache(fs.clone());
                 if fs != last_fs {
