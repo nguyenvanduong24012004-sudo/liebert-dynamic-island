@@ -665,6 +665,9 @@ fn run_layered_loop(
     let mut text_focus_active = false;
     let mut last_hovered = false;
 
+    // Animations are paced by the monitor refresh (DwmFlush), which would mean 60-144
+    // software-rendered frames per second. Limit them to about 30 to keep CPU use low.
+    let mut last_anim_frame = Instant::now();
     loop {
         let mut msg = MSG::default();
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -951,6 +954,12 @@ fn run_layered_loop(
             if unsafe { DwmFlush() }.is_err() {
                 std::thread::sleep(Duration::from_millis(8));
             }
+            while last_anim_frame.elapsed() < Duration::from_millis(30) {
+                if unsafe { DwmFlush() }.is_err() {
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+            }
+            last_anim_frame = Instant::now();
         } else {
             let mut desired_timer_ms = (step.repaint_after.as_millis() as u32).clamp(16, 500);
             if wnd_state.pointer_dirty {
