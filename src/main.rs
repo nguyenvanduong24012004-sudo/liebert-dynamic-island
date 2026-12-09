@@ -109,7 +109,6 @@ fn main() -> ExitCode {
         };
         let initial_w = config.idle_width * config.scale + ear_w;
         let initial_h = match config.idle_display {
-            crate::config::IdleDisplayMode::Mascot => 38.0 * config.scale,
             crate::config::IdleDisplayMode::Auto
             | crate::config::IdleDisplayMode::Clock
             | crate::config::IdleDisplayMode::Minimal

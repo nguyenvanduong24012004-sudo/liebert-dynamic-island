@@ -18,13 +18,6 @@ pub enum RepeatMode {
 }
 
 impl RepeatMode {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Off => Self::All,
-            Self::All => Self::One,
-            Self::One => Self::Off,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -75,7 +75,6 @@ impl NeutralRamp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Appearance,
-    Lyrics,
     Features,
     System,
     Battery,
@@ -87,7 +86,6 @@ impl SettingsTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Display",
-            Self::Lyrics => "Lyrics",
             Self::Features => "Features",
             Self::System => "System",
             Self::Battery => "Battery",
@@ -98,7 +96,6 @@ impl SettingsTab {
     pub fn subtitle(self) -> &'static str {
         match self {
             Self::Appearance => "Layout, theme presets, mascot, clock",
-            Self::Lyrics => "Media sync, karaoke styling, translation",
             Self::Features => "Notifications, fullscreen hiding, timer",
             Self::System => "OS startup and taskbar resource monitors",
             Self::Battery => "Power status and low-battery alerts",
@@ -109,7 +106,6 @@ impl SettingsTab {
     pub fn icon(self) -> IconKind {
         match self {
             Self::Appearance => IconKind::Monitor,
-            Self::Lyrics => IconKind::MusicNote,
             Self::Features => IconKind::Sliders,
             Self::System => IconKind::Cpu,
             Self::Battery => IconKind::Battery,
@@ -117,10 +113,9 @@ impl SettingsTab {
         }
     }
 
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 5] {
         [
             Self::Appearance,
-            Self::Lyrics,
             Self::Features,
             Self::System,
             Self::Battery,

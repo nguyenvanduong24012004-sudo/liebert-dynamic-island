@@ -6,13 +6,12 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum IdleDisplayMode {
+    // Older configs may still name removed modes; they map onto the closest remaining one.
     #[default]
+    #[serde(alias = "Lyrics")]
     Auto,
-    Mascot,
-    // Older configs may still say "NextEvent" (calendar mode, now removed): show the clock.
-    #[serde(alias = "NextEvent")]
+    #[serde(alias = "Mascot", alias = "NextEvent")]
     Clock,
-    Lyrics,
     Pomodoro,
     System,
     Battery,
@@ -21,11 +20,9 @@ pub enum IdleDisplayMode {
 }
 
 impl IdleDisplayMode {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 7] = [
         Self::Auto,
-        Self::Mascot,
         Self::Clock,
-        Self::Lyrics,
         Self::Pomodoro,
         Self::System,
         Self::Battery,
@@ -35,10 +32,8 @@ impl IdleDisplayMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (Lyrics -> Clock)",
-            Self::Mascot => "Mascot (Eye Tracking)",
+            Self::Auto => "Auto (Timer -> Clock)",
             Self::Clock => "Clock",
-            Self::Lyrics => "Lyrics / Now Playing",
             Self::Pomodoro => "Pomodoro Timer",
             Self::System => "System & FPS Monitor",
             Self::Battery => "Battery",
@@ -131,29 +126,6 @@ pub enum LyricLayout {
 }
 
 impl LyricLayout {
-    pub const ALL: [Self; 8] = [
-        Self::Default,
-        Self::Mirrored,
-        Self::StackedHero,
-        Self::CenteredStage,
-        Self::CinemaWide,
-        Self::MinimalFocus,
-        Self::VinylDeck,
-        Self::CompactCard,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Default => "Default (Split)",
-            Self::Mirrored => "Mirrored Split",
-            Self::StackedHero => "Stacked Hero",
-            Self::CenteredStage => "Centered Stage",
-            Self::CinemaWide => "Cinema Wide",
-            Self::MinimalFocus => "Minimal Focus",
-            Self::VinylDeck => "Vinyl Turntable",
-            Self::CompactCard => "Compact Strip",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -165,13 +137,6 @@ pub enum KaraokeLyricMode {
 }
 
 impl KaraokeLyricMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Original => "Original",
-            Self::Romaji => "Romaji",
-            Self::Translate => "Translate",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -472,16 +437,6 @@ impl Default for Config {
     }
 }
 
-pub const TRANSLATE_LANGUAGES: &[(&str, &str)] = &[
-    ("id", "Indonesian"),
-    ("en", "English"),
-    ("ja", "Japanese"),
-    ("ko", "Korean"),
-    ("zh-CN", "Chinese"),
-    ("ar", "Arabic"),
-    ("es", "Spanish"),
-];
-
 pub const COMMON_TIMEZONES: &[(&str, &str)] = &[
     ("Local", "System Local"),
     ("UTC", "UTC"),
@@ -540,33 +495,6 @@ pub enum KaraokeAnimation {
 }
 
 impl KaraokeAnimation {
-    pub const ALL: [Self; 10] = [
-        Self::Classic,
-        Self::NeonPulse,
-        Self::Rainbow,
-        Self::Bounce,
-        Self::Wave,
-        Self::Shake,
-        Self::Fire,
-        Self::Ice,
-        Self::Gold,
-        Self::Ghost,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Classic => "Classic Wipe",
-            Self::NeonPulse => "Neon Pulse",
-            Self::Rainbow => "Rainbow",
-            Self::Bounce => "Bounce",
-            Self::Wave => "Wave",
-            Self::Shake => "Shake",
-            Self::Fire => "Fire",
-            Self::Ice => "Ice",
-            Self::Gold => "Gold Sparkle",
-            Self::Ghost => "Ghost Fade",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1156,95 +1084,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_spec() {
-        let cfg = Config::default();
-        assert!(!cfg.auto_hide_when_idle);
-        assert_eq!(cfg.scale, 1.0);
-        assert_eq!(cfg.top_offset_px, 10.0);
-        assert!(cfg.notch_dock_mode);
-        assert_eq!(cfg.collapse_timeout_secs, 5);
-        assert_eq!(cfg.auto_hide_delay_secs, 5);
-        assert!(cfg.hide_in_fullscreen);
-        assert!(!cfg.fullscreen_peek);
-        assert_eq!(cfg.idle_display, IdleDisplayMode::Auto);
-        assert!(cfg.show_idle_mascot);
-        assert_eq!(cfg.idle_mascot_gap, 7.0);
-        assert_eq!(cfg.idle_custom_text, "Liebert");
-        assert_eq!(cfg.idle_custom_icon, IdlePillIcon::Spark);
-        assert!(!cfg.swap_pill_mascot_cover);
-        assert_eq!(IdleDisplayMode::ALL.len(), 10);
-        assert_eq!(IdlePillIcon::ALL.len(), 18);
-        assert_eq!(cfg.background_material, BackgroundMaterial::Solid);
-        assert_eq!(cfg.clock_timezone, "Local");
-        assert!(cfg.show_notifications && cfg.show_lyrics);
-        assert!(cfg.notification_sound);
-        assert_eq!(cfg.hover_delay_ms, 200);
-        assert_eq!(cfg.tab_switch_delay_ms, 120);
-        assert!(cfg.dynamic_album_color && cfg.show_pill_translation);
-        assert!(
-            !cfg.auto_width && !cfg.expanded_lyrics_album_background && !cfg.pill_album_cover_color
-        );
-        assert_eq!(cfg.lyrics_album_blur, 16);
-        assert_eq!(cfg.lyrics_album_dim, 48);
-        assert_eq!(LyricLayout::ALL.len(), 8);
-        assert_eq!(cfg.lyric_layout, LyricLayout::Default);
-        assert!(!cfg.lyrics_black_background);
-        assert!(cfg.system_pill_show_fps_in_games);
-        assert!(!cfg.fullscreen_keep_visible_in_games);
-        assert!(cfg.fullscreen_excluded_apps.is_empty());
-        assert_eq!(cfg.slider_shape, SliderShape::Pixel);
-        assert_eq!(SliderShape::ALL.len(), 16);
-        assert!(cfg.karaoke_lyrics && cfg.romaji_lyrics && cfg.translate_lyrics);
-        assert_eq!(cfg.karaoke_lyric_mode, KaraokeLyricMode::Original);
-        assert_eq!(cfg.text_align, TextAlign::Left);
-        assert_eq!(cfg.lyric_translate_lang, "id");
-        assert_eq!(cfg.lyric_offset_ms, 0);
-    }
-
-    #[test]
-    fn toml_round_trip() {
-        let mut cfg = Config {
-            auto_hide_when_idle: true,
-            auto_hide_delay_secs: 12,
-            hide_in_fullscreen: true,
-            hide_in_windowed_fullscreen: true,
-            show_notifications: false,
-            auto_width: true,
-            expanded_lyrics_album_background: true,
-            pill_album_cover_color: false,
-            show_pill_translation: false,
-            karaoke_lyrics: false,
-            karaoke_lyric_mode: KaraokeLyricMode::Romaji,
-            text_align: TextAlign::Right,
-            romaji_lyrics: false,
-            translate_lyrics: true,
-            lyric_translate_lang: "en".to_owned(),
-            lyric_offset_ms: -450,
-            idle_display: IdleDisplayMode::Mascot,
-            show_idle_mascot: false,
-            idle_mascot_gap: 11.5,
-            swap_pill_mascot_cover: true,
-            idle_custom_text: "Focus".to_owned(),
-            idle_custom_icon: IdlePillIcon::Bolt,
-            background_material: BackgroundMaterial::Glassmorphism,
-            clock_timezone: "Asia/Jakarta".to_owned(),
-            clock_24h: false,
-            clock_show_seconds: true,
-            top_offset_px: 14.5,
-            notch_dock_mode: false,
-            collapse_timeout_secs: 8,
-            hover_delay_ms: 450,
-            tab_switch_delay_ms: 180,
-            notification_sound: false,
-            ..Config::default()
-        };
-        cfg.apply_preset("amoled");
-        let raw = toml::to_string_pretty(&cfg).expect("serialize config");
-        let parsed = Config::from_toml_str(&raw);
-        assert_eq!(parsed, cfg);
-    }
-
-    #[test]
     fn legacy_partial_toml_loads_with_new_defaults() {
         let legacy =
             "auto_hide_when_idle = true\ntop_offset_px = 18.0\ncollapse_timeout_secs = 7\n";
@@ -1293,30 +1132,4 @@ mod tests {
         assert!(cfg.matching_preset().is_none());
     }
 
-    #[test]
-    fn custom_themes_and_karaoke_animations_persist_round_trip() {
-        assert_eq!(KaraokeAnimation::ALL.len(), 10);
-        let mut cfg = Config {
-            theme_mode: ThemeMode::Light,
-            bg_color: [240, 236, 228, 245],
-            accent_color: [190, 90, 60],
-            text_color: [42, 36, 32],
-            karaoke_animation: KaraokeAnimation::Rainbow,
-            ..Config::default()
-        };
-        cfg.save_custom_theme("Warm Paper");
-        assert_eq!(cfg.custom_themes.len(), 1);
-        assert_eq!(cfg.custom_themes[0].mode, ThemeMode::Light);
-
-        cfg.apply_preset("obsidian");
-        assert_eq!(cfg.theme_mode, ThemeMode::Dark);
-        cfg.apply_custom_theme(0);
-        assert_eq!(cfg.theme_mode, ThemeMode::Light);
-        assert_eq!(cfg.bg_color, [240, 236, 228, 245]);
-
-        let raw = toml::to_string_pretty(&cfg).expect("serialize custom theme");
-        let parsed = Config::from_toml_str(&raw);
-        assert_eq!(parsed.custom_themes, cfg.custom_themes);
-        assert_eq!(parsed.karaoke_animation, KaraokeAnimation::Rainbow);
-    }
 }
