@@ -1414,11 +1414,11 @@ fn render_display_tab(
         );
         changed |= setting_slider_row(
             ui,
-            &mut config.hover_delay_ms,
+            &mut config.leave_delay_ms,
             0..=3000,
             Some(20.0),
             |v| format!("{v} ms"),
-            "Hover open delay",
+            "Close delay after mouse leaves",
             None,
         );
         changed |= setting_slider_row(

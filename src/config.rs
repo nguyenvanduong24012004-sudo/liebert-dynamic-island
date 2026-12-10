@@ -288,7 +288,8 @@ pub struct Config {
     pub top_offset_px: f32,
     pub notch_dock_mode: bool,
     pub collapse_timeout_secs: u64,
-    pub hover_delay_ms: u64,
+    /// How long the expanded island stays open after the mouse leaves it.
+    pub leave_delay_ms: u64,
     pub tab_switch_delay_ms: u64,
     pub auto_hide_when_idle: bool,
     pub auto_hide_delay_secs: u64,
@@ -367,7 +368,7 @@ impl Default for Config {
             top_offset_px: 10.0,
             notch_dock_mode: true,
             collapse_timeout_secs: 5,
-            hover_delay_ms: 200,
+            leave_delay_ms: 600,
             tab_switch_delay_ms: 120,
             auto_hide_when_idle: false,
             auto_hide_delay_secs: 5,
@@ -989,7 +990,7 @@ impl Config {
         cfg.expanded_width = cfg.expanded_width.clamp(320.0, 520.0);
         cfg.top_offset_px = cfg.top_offset_px.clamp(0.0, 60.0);
         cfg.collapse_timeout_secs = cfg.collapse_timeout_secs.clamp(2, 15);
-        cfg.hover_delay_ms = cfg.hover_delay_ms.min(3000);
+        cfg.leave_delay_ms = cfg.leave_delay_ms.min(3000);
         cfg.tab_switch_delay_ms = cfg.tab_switch_delay_ms.min(600);
         cfg.auto_hide_delay_secs = cfg.auto_hide_delay_secs.clamp(0, 60);
         cfg.corner_radius = cfg.corner_radius.clamp(8, 28);

@@ -1834,13 +1834,23 @@ impl IslandApp {
         };
 
         self.state.set_peeking(raw_hovered);
-        let hover_dwell_until: Option<Instant> = None;
+        let mut hover_dwell_until: Option<Instant> = None;
         let hovered = if self.state.hovered {
             if raw_hovered {
+                self.hover_dwell_since = None;
                 true
             } else {
-                self.hover_dwell_since = None;
-                false
+                // Grace period: stay open for a moment after the mouse leaves, so a slightly
+                // overshooting cursor does not collapse the island straight away.
+                let left_at = *self.hover_dwell_since.get_or_insert(now);
+                let hold_until = left_at + Duration::from_millis(self.config.leave_delay_ms);
+                if now < hold_until {
+                    hover_dwell_until = Some(hold_until);
+                    true
+                } else {
+                    self.hover_dwell_since = None;
+                    false
+                }
             }
         } else if raw_hovered {
             // Click-to-expand: hovering alone no longer opens the island, a click does.
