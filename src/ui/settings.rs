@@ -22,8 +22,6 @@ use crate::ui::icons::{
 };
 use crate::ui::paint_slider_shape;
 
-const EMBEDDED_CHANGELOG_MD: &str = include_str!("../../CHANGELOG.md");
-
 #[derive(Clone, Copy)]
 struct SettingsPalette {
     is_light: bool,
@@ -169,157 +167,6 @@ fn setting_field_header(ui: &mut egui::Ui, title: &str, desc: &str) {
     setting_field_header_with_badge(ui, title, desc, None);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChangelogItem {
-    section: String,
-    text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ChangelogRelease {
-    version: String,
-    date: String,
-    items: Vec<ChangelogItem>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ChangelogFilter {
-    Latest,
-    All,
-    Release(usize),
-}
-
-pub(crate) struct AboutChangelogState {
-    releases: Option<Vec<ChangelogRelease>>,
-    filter: ChangelogFilter,
-}
-
-impl Default for AboutChangelogState {
-    fn default() -> Self {
-        Self {
-            releases: None,
-            filter: ChangelogFilter::Latest,
-        }
-    }
-}
-
-impl AboutChangelogState {
-    fn ensure_loaded(&mut self) -> &[ChangelogRelease] {
-        self.releases
-            .get_or_insert_with(|| parse_changelog_markdown(EMBEDDED_CHANGELOG_MD))
-    }
-}
-
-fn clean_changelog_inline(raw: &str) -> String {
-    let mut no_links = String::with_capacity(raw.len());
-    let mut rest = raw.trim();
-    while let Some(open) = rest.find('[') {
-        no_links.push_str(&rest[..open]);
-        let after_open = &rest[open + 1..];
-        if let Some(close_bracket) = after_open.find("](") {
-            let label = &after_open[..close_bracket];
-            let after_paren = &after_open[close_bracket + 2..];
-            if let Some(close_paren) = after_paren.find(')') {
-                no_links.push_str(label);
-                rest = &after_paren[close_paren + 1..];
-                continue;
-            }
-        }
-        no_links.push('[');
-        rest = after_open;
-    }
-    no_links.push_str(rest);
-
-    let mut out = String::with_capacity(no_links.len());
-    let chars: Vec<char> = no_links.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
-            i += 2;
-            continue;
-        }
-        if chars[i] == '`' {
-            i += 1;
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out.trim().to_owned()
-}
-
-fn parse_changelog_markdown(md: &str) -> Vec<ChangelogRelease> {
-    let mut releases: Vec<ChangelogRelease> = Vec::new();
-    let mut current: Option<ChangelogRelease> = None;
-    let mut current_section = String::from("Changes");
-
-    for raw_line in md.lines() {
-        let trimmed = raw_line.trim();
-        if let Some(heading) = trimmed.strip_prefix("## ") {
-            if let Some(prev) = current.take() {
-                releases.push(prev);
-            }
-            let (raw_ver, date) = match heading.rsplit_once(" - ") {
-                Some((v, d)) => (v.trim(), d.trim()),
-                None => (heading.trim(), ""),
-            };
-            let version = raw_ver
-                .replace(['[', ']'], "")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            current_section = String::from("Changes");
-            current = Some(ChangelogRelease {
-                version,
-                date: date.to_owned(),
-                items: Vec::new(),
-            });
-            continue;
-        }
-
-        let Some(rel) = current.as_mut() else {
-            continue;
-        };
-
-        if let Some(sec) = trimmed.strip_prefix("### ") {
-            let clean_sec = clean_changelog_inline(sec);
-            if !clean_sec.is_empty() {
-                current_section = clean_sec;
-            }
-        } else if let Some(sub) = raw_line
-            .strip_prefix("  - ")
-            .or_else(|| raw_line.strip_prefix("    - "))
-            .or_else(|| raw_line.strip_prefix("\t- "))
-        {
-            let text = clean_changelog_inline(sub);
-            if !text.is_empty() {
-                if let Some(last) = rel.items.last_mut() {
-                    last.text.push_str("\n• ");
-                    last.text.push_str(&text);
-                } else {
-                    rel.items.push(ChangelogItem {
-                        section: current_section.clone(),
-                        text,
-                    });
-                }
-            }
-        } else if let Some(bullet) = trimmed.strip_prefix("- ") {
-            let text = clean_changelog_inline(bullet);
-            if !text.is_empty() {
-                rel.items.push(ChangelogItem {
-                    section: current_section.clone(),
-                    text,
-                });
-            }
-        }
-    }
-
-    if let Some(last) = current.take() {
-        releases.push(last);
-    }
-    releases
-}
-
 pub struct SettingsWindowState<'a> {
     pub open: &'a mut bool,
     pub focus_requested: &'a mut bool,
@@ -338,7 +185,6 @@ struct DeferredSettingsState {
     config: Config,
     installed_fonts: Option<Vec<InstalledFont>>,
     font_search: String,
-    about_changelogs: AboutChangelogState,
     excluded_app_input: String,
     running_apps: Option<Vec<String>>,
     dirty_from_ui: bool,
@@ -780,7 +626,6 @@ pub(crate) struct SettingsBodyState<'a> {
     pub config: &'a mut Config,
     pub config_dirty: &'a mut bool,
     pub test_notification_requested: &'a mut bool,
-    pub about_changelogs: &'a mut AboutChangelogState,
     pub installed_fonts: &'a mut Option<Vec<InstalledFont>>,
     pub font_search: &'a mut String,
     pub excluded_app_input: &'a mut String,
@@ -835,7 +680,7 @@ fn render_active_settings_tab_scroll(ui: &mut egui::Ui, st: &mut SettingsBodySta
             SettingsTab::Battery => {
                 render_battery_tab(ui, st.config, st.config_dirty);
             }
-            SettingsTab::About => render_about_tab(ui, st.config, st.about_changelogs),
+            SettingsTab::About => render_about_tab(ui, st.config),
         });
 }
 
@@ -1082,7 +927,6 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                 config: st.config.clone(),
                 installed_fonts: st.installed_fonts.clone(),
                 font_search: st.font_search.clone(),
-                about_changelogs: AboutChangelogState::default(),
                 excluded_app_input: String::new(),
                 running_apps: None,
                 dirty_from_ui: false,
@@ -1151,7 +995,6 @@ pub fn render_settings_viewport(ctx: &egui::Context, st: SettingsWindowState<'_>
                             config: &mut ds.config,
                             config_dirty: &mut local_config_dirty,
                             test_notification_requested: &mut local_test_notif,
-                            about_changelogs: &mut ds.about_changelogs,
                             installed_fonts: &mut ds.installed_fonts,
                             font_search: &mut ds.font_search,
                             excluded_app_input: &mut ds.excluded_app_input,
@@ -1188,7 +1031,6 @@ pub struct StandaloneSettingsApp {
     font_search: String,
     applied_font_name: String,
     ipc_target: Option<SettingsIpcTarget>,
-    about_changelogs: AboutChangelogState,
     excluded_app_input: String,
     running_apps: Option<Vec<String>>,
 }
@@ -1204,7 +1046,6 @@ impl StandaloneSettingsApp {
             font_search: String::new(),
             applied_font_name,
             ipc_target,
-            about_changelogs: AboutChangelogState::default(),
             excluded_app_input: String::new(),
             running_apps: None,
         }
@@ -1260,7 +1101,6 @@ impl StandaloneSettingsApp {
                         config: &mut self.config,
                         config_dirty: &mut config_dirty,
                         test_notification_requested: &mut test_notif,
-                        about_changelogs: &mut self.about_changelogs,
                         installed_fonts: &mut self.installed_fonts,
                         font_search: &mut self.font_search,
                         excluded_app_input: &mut self.excluded_app_input,
@@ -2364,7 +2204,6 @@ fn render_battery_tab(ui: &mut egui::Ui, config: &mut Config, config_dirty: &mut
 fn render_about_tab(
     ui: &mut egui::Ui,
     config: &Config,
-    about_changelogs: &mut AboutChangelogState,
 ) {
     let pal = SettingsPalette::of(ui);
     let accent = config.accent_color;
@@ -2438,165 +2277,6 @@ fn render_about_tab(
 
     ui.add_space(SP_3);
 
-    let mut filter = about_changelogs.filter;
-    let releases = about_changelogs.ensure_loaded();
-    let latest_ver = releases
-        .first()
-        .map(|r| r.version.as_str())
-        .unwrap_or("0.0.0");
-    let changelog_note = format!("{} releases", releases.len());
-
-    settings_section(ui, "Changelog", Some((&changelog_note, pal.muted)), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = SP_2;
-            egui::Frame::new()
-                .fill(pal.subcard_bg)
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for (tgt, lbl) in [
-                            (ChangelogFilter::Latest, format!("Latest (v{latest_ver})")),
-                            (ChangelogFilter::All, format!("All ({})", releases.len())),
-                        ] {
-                            let sel = filter == tgt;
-                            let fill = if sel {
-                                accent_col
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            let fg = if sel {
-                                pal.contrast_on(accent_col)
-                            } else {
-                                pal.muted
-                            };
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new(lbl).size(11.0).color(fg))
-                                        .fill(fill)
-                                        .stroke(Stroke::NONE)
-                                        .corner_radius(CornerRadius::same(6))
-                                        .min_size(Vec2::new(64.0, 22.0)),
-                                )
-                                .clicked()
-                            {
-                                filter = tgt;
-                            }
-                        }
-                    });
-                });
-
-            let selected_label = match filter {
-                ChangelogFilter::Latest => format!("v{latest_ver}"),
-                ChangelogFilter::All => "All versions".to_owned(),
-                ChangelogFilter::Release(idx) => releases
-                    .get(idx)
-                    .map(|r| format!("v{}", r.version))
-                    .unwrap_or_else(|| "Version".to_owned()),
-            };
-            egui::ComboBox::from_id_salt("about_changelog_version_select")
-                .width(160.0)
-                .selected_text(selected_label)
-                .show_ui(ui, |ui| {
-                    for (idx, rel) in releases.iter().enumerate() {
-                        let label = if rel.date.is_empty() {
-                            format!("v{}", rel.version)
-                        } else {
-                            format!("v{} ({})", rel.version, rel.date)
-                        };
-                        if ui
-                            .selectable_label(filter == ChangelogFilter::Release(idx), label)
-                            .clicked()
-                        {
-                            filter = ChangelogFilter::Release(idx);
-                        }
-                    }
-                });
-        });
-
-        let shown_range: std::ops::Range<usize> = match filter {
-            ChangelogFilter::Latest => 0..releases.len().min(1),
-            ChangelogFilter::All => 0..releases.len(),
-            ChangelogFilter::Release(idx) if idx < releases.len() => idx..idx + 1,
-            ChangelogFilter::Release(_) => 0..releases.len().min(1),
-        };
-
-        egui::ScrollArea::vertical()
-            .id_salt("about_changelogs_scroll")
-            .min_scrolled_height(460.0)
-            .max_height(480.0)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for idx in shown_range {
-                    let rel = &releases[idx];
-                    let is_latest = idx == 0;
-                    egui::Frame::new()
-                        .fill(pal.subcard_bg)
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(egui::Margin::symmetric(SP_3 as i8, SP_2 as i8))
-                        .show(ui, |ui| {
-                            ui.set_min_width((ui.available_width() - SP_4).max(120.0));
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("v{}", rel.version))
-                                        .strong()
-                                        .size(12.5)
-                                        .color(if is_latest {
-                                            accent_col
-                                        } else {
-                                            pal.text_strong
-                                        }),
-                                );
-                                if !rel.date.is_empty() {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(&rel.date)
-                                                    .size(10.5)
-                                                    .monospace()
-                                                    .color(pal.subtle),
-                                            );
-                                        },
-                                    );
-                                }
-                            });
-
-                            ui.add_space(SP_1);
-                            let mut last_sec = "";
-                            for item in &rel.items {
-                                if item.section.as_str() != last_sec {
-                                    if !last_sec.is_empty() {
-                                        ui.add_space(SP_1);
-                                    }
-                                    last_sec = item.section.as_str();
-                                    ui.label(
-                                        RichText::new(&item.section)
-                                            .size(11.0)
-                                            .strong()
-                                            .color(accent_col),
-                                    );
-                                }
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = SP_2;
-                                    let (dr, _) = ui
-                                        .allocate_exact_size(Vec2::new(6.0, 14.0), Sense::hover());
-                                    ui.painter().circle_filled(dr.center(), 1.8, pal.subtle);
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(&item.text).size(11.0).color(pal.text),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                            }
-                        });
-                    ui.add_space(SP_2);
-                }
-            });
-    });
-    about_changelogs.filter = filter;
 
     ui.add_space(SP_3);
 
@@ -2637,22 +2317,4 @@ fn render_about_tab(
 mod tests {
     use super::*;
 
-    #[test]
-    fn changelog_parser_extracts_versions_and_strips_markdown() {
-        let releases = parse_changelog_markdown(EMBEDDED_CHANGELOG_MD);
-        assert!(releases.len() >= 5);
-        assert_eq!(releases[0].version, env!("CARGO_PKG_VERSION"));
-        assert!(!releases[0].items.is_empty());
-        assert!(
-            releases
-                .iter()
-                .all(|r| r.items.iter().all(|i| !i.text.contains("**")))
-        );
-        assert_eq!(
-            clean_changelog_inline(
-                "**Feature** (`src/ui/mod.rs`) see [guide](https://example.com)"
-            ),
-            "Feature (src/ui/mod.rs) see guide"
-        );
-    }
 }

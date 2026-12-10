@@ -8,6 +8,7 @@ mod controls;
 mod daemon;
 mod ipc;
 mod lyrics;
+#[cfg(target_os = "linux")]
 mod net;
 mod platform;
 mod pomodoro;

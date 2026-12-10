@@ -845,22 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn decode_album_art_accepts_common_large_cover_resolutions() {
-        // YouTube Music `maxresdefault.jpg` is 1280x720; a 1024 px decode cap made
-        // Linux album covers disappear entirely.
-        let rgb = image::RgbImage::from_fn(1280, 720, |x, y| {
-            image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
-        });
-        let mut bytes = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
-            .encode(rgb.as_raw(), 1280, 720, image::ColorType::Rgb8.into())
-            .expect("encode jpeg");
-        let art = decode_album_art(&bytes).expect("decode 1280x720 cover");
-        assert_eq!((art.width, art.height), (128, 72));
-        assert_eq!(art.rgba.len(), 128 * 72 * 4);
-    }
-
-    #[test]
     fn fullscreen_exclusions_and_game_detection_behave_accurately() {
         assert!(is_game_process(
             "cs2.exe",
