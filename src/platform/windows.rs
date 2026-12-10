@@ -358,103 +358,12 @@ pub fn spawn_listener(tx: mpsc::Sender<PlatformEvent>, on_wake: Arc<dyn Fn() + S
         .expect("spawn windows notification thread");
 }
 
+/// No-op: media/music support was removed from this build, so nothing is ever started.
 pub fn spawn_media_listener(
-    tx: mpsc::Sender<PlatformEvent>,
-    cmd_rx: mpsc::Receiver<MediaCommand>,
-    on_wake: Arc<dyn Fn() + Send + Sync>,
+    _tx: mpsc::Sender<PlatformEvent>,
+    _cmd_rx: mpsc::Receiver<MediaCommand>,
+    _on_wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    std::thread::Builder::new()
-        .name("win-smtc-media".to_owned())
-        .spawn(move || {
-            init_com_mta();
-            // On lite/debloated Windows builds this can fail. Keep going with the
-            // window-title fallback instead of giving up.
-            let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                .and_then(|op| op.join())
-                .ok();
-            let mut title_fallback = TitleFallback::default();
-
-            #[derive(PartialEq, Eq)]
-            struct MediaSnapshot {
-                title: String,
-                artist: String,
-                is_playing: bool,
-                raw_pos_ms: u64,
-                last_updated_ticks: i64,
-                duration_ms: u64,
-                shuffle: bool,
-                repeat: RepeatMode,
-                has_art: bool,
-            }
-
-            let mut last_snapshot: Option<MediaSnapshot> = None;
-            let mut cached_art: CachedAlbumArt = None;
-            loop {
-                let current = manager
-                    .as_ref()
-                    .and_then(|m| read_smtc_track(m, &mut cached_art))
-                    .or_else(|| title_fallback.poll());
-                let snapshot =
-                    current
-                        .as_ref()
-                        .map(|(t, raw_pos_ms, last_updated_ticks)| MediaSnapshot {
-                            title: t.title.clone(),
-                            artist: t.artist.clone(),
-                            is_playing: t.is_playing,
-                            raw_pos_ms: *raw_pos_ms,
-                            last_updated_ticks: *last_updated_ticks,
-                            duration_ms: t.duration_ms,
-                            shuffle: t.shuffle,
-                            repeat: t.repeat,
-                            has_art: t.album_art.is_some(),
-                        });
-                if snapshot != last_snapshot {
-                    last_snapshot = snapshot;
-                    let _ = tx.send(PlatformEvent::Media(current.map(|(t, _, _)| t)));
-                    on_wake();
-                }
-
-                match cmd_rx.recv_timeout(Duration::from_millis(600)) {
-                    Ok(cmd) => {
-                        let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
-                        if let Some(session) = session {
-                            match cmd {
-                                MediaCommand::TogglePlayPause => {
-                                    let _ = session.TryTogglePlayPauseAsync();
-                                }
-                                MediaCommand::Next => {
-                                    let _ = session.TrySkipNextAsync();
-                                }
-                                MediaCommand::Previous => {
-                                    let _ = session.TrySkipPreviousAsync();
-                                }
-                                MediaCommand::SetShuffle(shuffle) => {
-                                    let _ = session.TryChangeShuffleActiveAsync(shuffle);
-                                }
-                                MediaCommand::SetRepeat(mode) => {
-                                    let win_mode = match mode {
-                                        RepeatMode::Off => MediaPlaybackAutoRepeatMode::None,
-                                        RepeatMode::All => MediaPlaybackAutoRepeatMode::List,
-                                        RepeatMode::One => MediaPlaybackAutoRepeatMode::Track,
-                                    };
-                                    let _ = session.TryChangeAutoRepeatModeAsync(win_mode);
-                                }
-                                MediaCommand::SeekMs(ms) => {
-                                    let ticks = (ms as i64).saturating_mul(10_000);
-                                    let _ = session.TryChangePlaybackPositionAsync(ticks);
-                                }
-                            }
-                        } else {
-                            press_fallback_media_key(cmd);
-                        }
-                        last_snapshot = None;
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        })
-        .expect("spawn windows media thread");
 }
 
 const FILETIME_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;

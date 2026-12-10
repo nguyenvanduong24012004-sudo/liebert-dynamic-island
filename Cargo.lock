@@ -66,12 +66,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "any_ascii"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90c6333e01ba7235575b6ab53e5af10f1c327927fd97c36462917e289557ea64"
-
-[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1488,7 +1482,6 @@ dependencies = [
 name = "liebert-dynamic-island"
 version = "0.4.8"
 dependencies = [
- "any_ascii",
  "calloop 0.13.0",
  "calloop-wayland-source 0.3.0",
  "chrono",
