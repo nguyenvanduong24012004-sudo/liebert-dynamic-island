@@ -954,7 +954,10 @@ fn run_layered_loop(
             if unsafe { DwmFlush() }.is_err() {
                 std::thread::sleep(Duration::from_millis(8));
             }
-            while last_anim_frame.elapsed() < Duration::from_millis(30) {
+            // 30 fps -> wait ~30 ms between animation frames, 60 fps -> ~13 ms (a bit less than
+            // one 60 Hz frame so that a 60 Hz screen is not slowed to 30).
+            let frame_gap = Duration::from_millis(if app.config().animation_fps >= 60 { 13 } else { 30 });
+            while last_anim_frame.elapsed() < frame_gap {
                 if unsafe { DwmFlush() }.is_err() {
                     std::thread::sleep(Duration::from_millis(4));
                 }

@@ -1711,6 +1711,23 @@ fn render_features_tab(
     let pal = SettingsPalette::of(ui);
     let accent_col = pal.readable_accent(accent);
 
+    settings_section(ui, "Performance", None, |ui| {
+        setting_row(
+            ui,
+            "Animation frame rate",
+            Some("30 fps is lighter on the CPU, 60 fps looks smoother"),
+            |ui| {
+                changed |= segmented_bar(
+                    ui,
+                    &[(30_u32, "30 fps"), (60, "60 fps")],
+                    &mut config.animation_fps,
+                    accent,
+                );
+            },
+        );
+    });
+    ui.add_space(SP_3);
+
     settings_section(ui, "Visibility & fullscreen", None, |ui| {
         changed |= setting_toggle_row(
             ui,

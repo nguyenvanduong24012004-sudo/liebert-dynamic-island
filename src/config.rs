@@ -290,6 +290,8 @@ pub struct Config {
     pub collapse_timeout_secs: u64,
     /// How long the expanded island stays open after the mouse leaves it.
     pub leave_delay_ms: u64,
+    /// Animation frame limit: 30 (lighter on the CPU) or 60 (smoother).
+    pub animation_fps: u32,
     pub tab_switch_delay_ms: u64,
     pub auto_hide_when_idle: bool,
     pub auto_hide_delay_secs: u64,
@@ -369,6 +371,7 @@ impl Default for Config {
             notch_dock_mode: true,
             collapse_timeout_secs: 5,
             leave_delay_ms: 600,
+            animation_fps: 30,
             tab_switch_delay_ms: 120,
             auto_hide_when_idle: false,
             auto_hide_delay_secs: 5,
@@ -1007,6 +1010,7 @@ impl Config {
         cfg.pomodoro_short_break_mins = cfg.pomodoro_short_break_mins.clamp(1, 60);
         cfg.pomodoro_long_break_mins = cfg.pomodoro_long_break_mins.clamp(1, 90);
         cfg.taskbar_interval_ms = cfg.taskbar_interval_ms.clamp(500, 5000);
+        cfg.animation_fps = if cfg.animation_fps >= 60 { 60 } else { 30 };
         cfg.battery_warn_pct = cfg.battery_warn_pct.clamp(5, 50);
         cfg.battery_critical_pct = cfg
             .battery_critical_pct
