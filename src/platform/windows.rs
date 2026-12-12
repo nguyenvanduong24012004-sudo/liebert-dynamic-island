@@ -769,25 +769,6 @@ pub fn is_cursor_over_window(window_title: &str, padding_px: i32) -> Option<bool
     )
 }
 
-pub fn cursor_screen_info(pixels_per_point: f32) -> Option<crate::platform::CursorScreenInfo> {
-    let screen_w_px = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-    let screen_h_px = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    if screen_w_px <= 0 || screen_h_px <= 0 {
-        return None;
-    }
-    let mut pt = POINT::default();
-    unsafe { GetCursorPos(&mut pt) }.ok()?;
-    let ppp = pixels_per_point.max(1.0);
-    Some(crate::platform::CursorScreenInfo {
-        cursor_x: pt.x as f32 / ppp,
-        cursor_y: pt.y as f32 / ppp,
-        screen_x: 0.0,
-        screen_y: 0.0,
-        screen_w: screen_w_px as f32 / ppp,
-        screen_h: screen_h_px as f32 / ppp,
-    })
-}
-
 pub fn is_cursor_in_top_trigger(
     top_offset_px: f32,
     trigger_width_px: f32,

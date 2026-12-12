@@ -302,9 +302,6 @@ pub struct Config {
     pub fullscreen_excluded_apps: Vec<String>,
     pub idle_display: IdleDisplayMode,
     pub system_pill_show_fps_in_games: bool,
-    pub show_idle_mascot: bool,
-    pub idle_mascot_gap: f32,
-    pub swap_pill_mascot_cover: bool,
     pub idle_custom_text: String,
     pub idle_custom_icon: IdlePillIcon,
     pub clock_timezone: String,
@@ -382,9 +379,6 @@ impl Default for Config {
             fullscreen_excluded_apps: Vec::new(),
             idle_display: IdleDisplayMode::Auto,
             system_pill_show_fps_in_games: true,
-            show_idle_mascot: true,
-            idle_mascot_gap: 7.0,
-            swap_pill_mascot_cover: false,
             idle_custom_text: "Liebert".to_owned(),
             idle_custom_icon: IdlePillIcon::Spark,
             clock_timezone: "Local".to_owned(),
@@ -975,7 +969,6 @@ impl Config {
     /// Lite build: features that are switched off for good, whatever the config file says.
     fn lite(mut self) -> Self {
         self.show_lyrics = false;
-        self.show_idle_mascot = false;
         self
     }
 
@@ -1097,8 +1090,6 @@ mod tests {
         assert_eq!(parsed.top_offset_px, 18.0);
         assert_eq!(parsed.collapse_timeout_secs, 7);
         assert_eq!(parsed.scale, 1.0);
-        assert!(parsed.show_idle_mascot);
-        assert_eq!(parsed.idle_mascot_gap, 7.0);
         assert_eq!(parsed.idle_custom_text, "Liebert");
         assert_eq!(parsed.idle_custom_icon, IdlePillIcon::Spark);
         assert_eq!(parsed.background_material, BackgroundMaterial::Solid);

@@ -496,7 +496,6 @@ pub fn try_run_layered_direct(
     // Lite build: features that are switched off for good.
     let mut config = config;
     config.show_lyrics = false;
-    config.show_idle_mascot = false;
     let wake_hwnd = Arc::new(AtomicIsize::new(0));
     let wake_ref = wake_hwnd.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || post_wake_to_hwnd(&wake_ref));

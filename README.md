@@ -147,7 +147,6 @@ Expected output on Windows:
 | `hide_in_fullscreen` | `bool` | `true` | Hide idle pill when a fullscreen or windowed-fullscreen app is active |
 | `fullscreen_peek` | `bool` | `false` | Keep a slim hover-reveal strip at the top edge instead of hiding in fullscreen |
 | `idle_display` | `enum` | `Auto` | `Auto`, `Clock`, `Lyrics`, `NextEvent`, `Pomodoro`, `System`, `Battery`, `Mascot`, or `Minimal`; active tabs can override it |
-| `show_idle_mascot` | `bool` | `true` | Show the cursor-tracking mascot face alongside the idle pill |
 | `clock_timezone` | `string` | `"Local"` | `"Local"` or any IANA timezone (e.g. `"Asia/Jakarta"`) |
 | `font_name` | `string` | `""` | Installed device font name (empty uses system default) |
 | `text_align` | `enum` | `Left` | Text alignment: `Left`, `Center`, or `Right` |
@@ -257,7 +256,6 @@ Missing or malformed fields in `config.toml` safely fall back to `Default` and c
 | `fullscreen_peek`                                    | `bool`    | `false`                               | `true` / `false`                                              | Keep a slim `8 * scale` px strip at `y = 0` and reveal on hover instead of hiding in fullscreen |
 | `hide_in_windowed_fullscreen`                        | `bool`    | `true`                                | `true` / `false`                                              | Also hide on windowed-fullscreen / maximized apps           |
 | `idle_display`                                       | `enum`    | `Auto`                                | `Auto`, `Clock`, `Lyrics`, `NextEvent`, `Pomodoro`, `System`, `Battery`, `Mascot`, `Minimal` | Content displayed in idle pill (active tabs can override)   |
-| `show_idle_mascot`                                   | `bool`    | `true`                                | `true` / `false`                                              | Show cursor-tracking mascot face in idle pill               |
 | `clock_timezone`                                     | `string`  | `"Local"`                             | `"Local"` or IANA TZ                                          | Timezone for clock display (e.g. `"Asia/Jakarta"`)          |
 | `clock_24h` / `clock_show_seconds`                   | `bool`    | `true` / `false`                      | `true` / `false`                                              | 24-hour clock format and seconds visibility                 |
 | `bg_color`                                           | `[u8; 4]` | `[16, 16, 20, 240]`                   | RGBA `0`–`255`                                                | Background color and opacity                                |

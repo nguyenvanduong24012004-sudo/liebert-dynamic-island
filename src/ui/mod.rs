@@ -51,9 +51,7 @@ use crate::sound;
 use crate::state::{IslandState, IslandVisualState, ListenerStatus, NotificationItem};
 use crate::sysmon::{SysmonCommand, SystemMetrics};
 use crate::tray::{TrayAction, TrayController};
-use crate::ui::icons::{
-    MascotMusicMotion, SettingsTab, paint_icon, paint_mascot_fx, paint_mascot_music,
-};
+use crate::ui::icons::{SettingsTab, paint_icon};
 pub use crate::ui::settings::run_standalone_settings;
 use crate::ui::settings::{SettingsWindowState, render_settings_viewport};
 
@@ -351,16 +349,9 @@ pub struct IslandApp {
     system_metrics: SystemMetrics,
     battery_alerts: BatteryAlertTracker,
     clock_auto_width: Option<f32>,
-    clock_width_cache: Option<(String, bool, f32, f32)>,
+    clock_width_cache: Option<(String, f32)>,
     music_scroll_focus_key: Option<(String, String, usize)>,
     bold_fonts_loaded: bool,
-    mascot_eye_offset: Vec2,
-    mascot_eye_target: Vec2,
-    mascot_last_cursor: Option<(f32, f32)>,
-    mascot_cursor_moved_at: Option<Instant>,
-    mascot_blink_next_at: Instant,
-    mascot_blink_started_at: Option<Instant>,
-    mascot_eye_open: f32,
     notification_history: VecDeque<NotificationItem>,
     notif_expanded_groups: HashSet<String>,
     notif_icon_cache: Vec<(String, u64, TextureHandle)>,
@@ -404,22 +395,12 @@ impl IslandApp {
                     &time_str,
                     tz_opt.as_deref(),
                     config.scale,
-                    config.show_idle_mascot,
-                    config.idle_mascot_gap,
                 )
             }
             _ => config.idle_width * config.scale,
         };
         let initial_w = initial_idle_w + ear_pad;
-        let initial_h = match config.idle_display {
-            IdleDisplayMode::Auto | IdleDisplayMode::Clock | IdleDisplayMode::Minimal
-                if config.show_idle_mascot =>
-            {
-                34.0 * config.scale
-            }
-            _ => 30.0 * config.scale,
-        };
-        let initial_size = Vec2::new(initial_w, initial_h);
+        let initial_h = 30.0 * config.scale;        let initial_size = Vec2::new(initial_w, initial_h);
         let notch_morph = if config.notch_dock_mode { 1.0 } else { 0.0 };
         let pomodoro = PomodoroTimer::new(
             config.pomodoro_focus_mins,
@@ -491,13 +472,6 @@ impl IslandApp {
             clock_width_cache: None,
             music_scroll_focus_key: None,
             bold_fonts_loaded: false,
-            mascot_eye_offset: Vec2::ZERO,
-            mascot_eye_target: Vec2::ZERO,
-            mascot_last_cursor: None,
-            mascot_cursor_moved_at: None,
-            mascot_blink_next_at: now + Duration::from_secs(4),
-            mascot_blink_started_at: None,
-            mascot_eye_open: 1.0,
             notification_history: VecDeque::new(),
             notif_expanded_groups: HashSet::new(),
             notif_icon_cache: Vec::new(),
@@ -523,21 +497,6 @@ impl IslandApp {
             sys_storage_expanded: false,
             last_config_idle_display,
             last_sysmon_enabled: None,
-        }
-    }
-
-    fn is_mascot_visible_in_idle(&self) -> bool {
-        if self.state.visual != IslandVisualState::Idle
-            || self.state.active.is_some()
-            || matches!(self.state.listener_status, ListenerStatus::AccessDenied(_))
-        {
-            return false;
-        }
-        match self.effective_idle_mode() {
-            IdleDisplayMode::Clock | IdleDisplayMode::Minimal => {
-                self.config.show_idle_mascot && !self.state.paused
-            }
-            _ => false,
         }
     }
 
@@ -771,19 +730,11 @@ impl IslandApp {
     }
 
     fn clock_pill_target_size(&self, s: f32) -> Vec2 {
-        let with_mascot = self.config.show_idle_mascot && !self.state.paused;
-        let h = if with_mascot { 34.0 } else { 30.0 };
         let w = self.clock_auto_width.unwrap_or_else(|| {
             let (time_str, tz_opt) = clock_display_parts(&self.config);
-            estimate_clock_pill_width(
-                &time_str,
-                tz_opt.as_deref(),
-                s,
-                with_mascot,
-                self.config.idle_mascot_gap,
-            )
+            estimate_clock_pill_width(&time_str, tz_opt.as_deref(), s)
         });
-        Vec2::new(w, h * s)
+        Vec2::new(w, 30.0 * s)
     }
 
     fn current_fullscreen_state(&self) -> FullscreenState {
@@ -820,12 +771,7 @@ impl IslandApp {
                     match self.effective_idle_mode() {
                         IdleDisplayMode::Clock => self.clock_pill_target_size(s),
                         IdleDisplayMode::Minimal => {
-                            let h = if self.config.show_idle_mascot && !self.state.paused {
-                                34.0
-                            } else {
-                                30.0
-                            };
-                            Vec2::new(self.config.idle_width * s, h * s)
+                            Vec2::new(self.config.idle_width * s, 30.0 * s)
                         }
                         IdleDisplayMode::System => {
                             if self.config.system_pill_show_fps_in_games
@@ -1648,11 +1594,6 @@ impl IslandApp {
         }
     }
 
-    fn play_elapsed_secs(&self, now: Instant) -> f32 {
-        self.music_play_started_at
-            .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32())
-    }
-
     pub fn step_logic(
         &mut self,
         ctx: &egui::Context,
@@ -2043,81 +1984,6 @@ impl IslandApp {
             self.ensure_acrylic_grain_texture(ctx);
         }
 
-        let mascot_in_home = visible
-            && self.state.visual == IslandVisualState::Expanded
-            && self.state.active.is_none()
-            && self.active_tab == IslandTab::Overview
-            && self.config.show_idle_mascot
-            && !self.state.paused;
-        let mascot_active = visible && self.is_mascot_visible_in_idle();
-        let mascot_shown = mascot_active || mascot_in_home;
-        let mut mascot_animating = false;
-        let mut mascot_blinking = false;
-        let mut mascot_cursor_recent = false;
-        if mascot_shown {
-            if let Some(info) = platform::cursor_screen_info(ppp) {
-                let moved = self.mascot_last_cursor.is_none_or(|(px, py)| {
-                    (px - info.cursor_x).abs() > 1.5 || (py - info.cursor_y).abs() > 1.5
-                });
-                if moved {
-                    self.mascot_last_cursor = Some((info.cursor_x, info.cursor_y));
-                    self.mascot_cursor_moved_at = Some(now);
-                }
-                let island_cx = info.screen_x + info.screen_w * 0.5;
-                let island_cy = info.screen_y + top_y + self.current_size.y * 0.5;
-                let dx = ((info.cursor_x - island_cx) / (info.screen_w * 0.34).max(120.0))
-                    .clamp(-1.0, 1.0);
-                let dy = ((info.cursor_y - island_cy) / (info.screen_h * 0.42).max(120.0))
-                    .clamp(-1.0, 1.0);
-                let v = Vec2::new(dx, dy);
-                self.mascot_eye_target = if v.length() > 1.0 { v.normalized() } else { v };
-            } else if let Some(local_pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                let center = self.current_size * 0.5;
-                let dx = ((local_pos.x - center.x) / (self.current_size.x * 0.45).max(20.0))
-                    .clamp(-1.0, 1.0);
-                let dy = ((local_pos.y - center.y) / (self.current_size.y * 0.45).max(16.0))
-                    .clamp(-1.0, 1.0);
-                let v = Vec2::new(dx, dy);
-                self.mascot_eye_target = if v.length() > 1.0 { v.normalized() } else { v };
-                self.mascot_cursor_moved_at = Some(now);
-            }
-
-            let diff = self.mascot_eye_target - self.mascot_eye_offset;
-            if diff.length() > 0.008 {
-                let blend = 1.0 - (-18.0 * dt).exp();
-                self.mascot_eye_offset += diff * blend;
-                mascot_animating = true;
-            } else {
-                self.mascot_eye_offset = self.mascot_eye_target;
-            }
-            mascot_cursor_recent = self
-                .mascot_cursor_moved_at
-                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(250));
-
-            if let Some(started) = self.mascot_blink_started_at {
-                let elapsed_ms = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
-                if elapsed_ms >= 170.0 {
-                    self.mascot_blink_started_at = None;
-                    self.mascot_eye_open = 1.0;
-                    let jitter = ((now.saturating_duration_since(started).as_nanos()
-                        ^ self.last_frame.elapsed().as_nanos())
-                        % 1700) as u64;
-                    self.mascot_blink_next_at = now + Duration::from_millis(3600 + jitter);
-                } else {
-                    self.mascot_eye_open = mascot_blink_open_factor(elapsed_ms);
-                    mascot_blinking = true;
-                }
-            } else if now >= self.mascot_blink_next_at {
-                self.mascot_blink_started_at = Some(now);
-                self.mascot_eye_open = mascot_blink_open_factor(8.0);
-                mascot_blinking = true;
-            } else {
-                self.mascot_eye_open = 1.0;
-            }
-        } else {
-            self.mascot_blink_started_at = None;
-            self.mascot_eye_open = 1.0;
-        }
 
         let playing_music =
             self.config.show_lyrics && self.media.as_ref().is_some_and(|m| m.is_playing);
@@ -2147,7 +2013,7 @@ impl IslandApp {
             };
         let playing_lyrics = playing_music && matches!(self.lyrics, LyricsData::Synced(_));
         let showing_idle_bars =
-            (self.state.visual == IslandVisualState::Idle || mascot_in_home) && playing_music;
+            self.state.visual == IslandVisualState::Idle && playing_music;
         let pill_lyric_animating = if self.config.show_lyrics
             && self.media.is_some()
             && self.state.visual == IslandVisualState::Idle
@@ -2187,8 +2053,7 @@ impl IslandApp {
         // island can sleep much longer between redraws. Clicks and mouse moves still wake it.
         let quiet_idle = self.state.visual == IslandVisualState::Idle
             && !self.state.hovered
-            && self.state.active.is_none()
-            && !mascot_shown;
+            && self.state.active.is_none();
         let mut repaint_after = if animating
             || morphing
             || vis_animating
@@ -2203,20 +2068,15 @@ impl IslandApp {
             Duration::ZERO
         } else if !visible {
             Duration::from_millis(250)
-        } else if mascot_blinking || notif_countdown_animating {
+        } else if notif_countdown_animating {
             Duration::from_millis(16)
         } else if (playing_lyrics && self.config.karaoke_lyrics)
             || showing_idle_bars
             || battery_charging_animating
-            || mascot_animating
         {
             Duration::from_millis(20)
         } else if idle_battery_animating {
             Duration::from_millis(40)
-        } else if mascot_shown && mascot_cursor_recent {
-            Duration::from_millis(45)
-        } else if mascot_shown {
-            Duration::from_millis(90)
         } else if playing_lyrics {
             Duration::from_millis(250)
         } else if showing_live_seconds || pomodoro_running {
@@ -2247,10 +2107,6 @@ impl IslandApp {
         }
         if let Some(until) = tab_delay_pending_until {
             repaint_after = repaint_after.min(until.saturating_duration_since(now));
-        }
-        if mascot_shown && !mascot_blinking && self.mascot_blink_next_at > now {
-            repaint_after =
-                repaint_after.min(self.mascot_blink_next_at.saturating_duration_since(now));
         }
 
         let mut want_exit = want_exit;
@@ -2346,18 +2202,12 @@ impl IslandApp {
 
         if self.effective_idle_mode() == IdleDisplayMode::Clock {
             let s = self.config.scale;
-            let with_mascot = self.config.show_idle_mascot && !self.state.paused;
             let (time_str, tz_opt) = clock_display_parts(&self.config);
             let stable_time = stabilized_clock_measure_text(&time_str);
-            let mascot_gap = self.config.idle_mascot_gap;
             if self
                 .clock_width_cache
                 .as_ref()
-                .is_none_or(|(cached, cached_m, cached_gap, _)| {
-                    cached != &stable_time
-                        || *cached_m != with_mascot
-                        || (*cached_gap - mascot_gap).abs() > 0.05
-                })
+                .is_none_or(|(cached, _)| cached != &stable_time)
             {
                 // Width changes at most once per displayed second; avoid re-laying out the
                 // clock glyphs on every repaint (a per-frame allocation in the idle pill).
@@ -2369,21 +2219,17 @@ impl IslandApp {
                     s,
                 );
                 let text_w = ui.painter().layout_job(job).size().x;
-                let lead_and_gap = if with_mascot {
-                    (20.0 * s) + (mascot_gap.max(0.0) * s)
-                } else {
-                    (4.2 * s) * 4.0
-                };
+                let lead_and_gap = (4.2 * s) * 4.0;
                 let chrome_and_pad = 26.0 + 16.0 * s;
                 let measured = (lead_and_gap + text_w + chrome_and_pad)
                     .ceil()
                     .max(96.0 * s);
-                self.clock_width_cache = Some((stable_time, with_mascot, mascot_gap, measured));
+                self.clock_width_cache = Some((stable_time, measured));
             }
             let measured = self
                 .clock_width_cache
                 .as_ref()
-                .map(|(_, _, _, w)| *w)
+                .map(|(_, w)| *w)
                 .unwrap_or(96.0 * s);
             if self
                 .clock_auto_width
@@ -2774,28 +2620,7 @@ impl IslandApp {
                 ..Default::default()
             },
         );
-        if self.config.show_idle_mascot && !self.state.paused {
-            let play_secs = self.play_elapsed_secs(now);
-            let music = self
-                .media
-                .as_ref()
-                .is_some_and(|m| m.is_playing)
-                .then(|| mascot_music_motion(play_secs));
-            render_mascot_label(
-                ui,
-                19.0 * s,
-                self.config.idle_mascot_gap * s,
-                self.mascot_eye_offset,
-                self.mascot_eye_open,
-                music.is_some().then(|| mascot_glow_color(accent, text_col)),
-                text_col,
-                music,
-                job,
-                egui::Align::Center,
-            );
-        } else {
-            render_dot_label(ui, dot_color, 4.2 * s, job, egui::Align::Center);
-        }
+        render_dot_label(ui, dot_color, 4.2 * s, job, egui::Align::Center);
     }
 
     fn render_idle_battery_pill(
@@ -2913,7 +2738,7 @@ impl IslandApp {
         text_col: Color32,
         muted: Color32,
         s: f32,
-        now: Instant,
+        _now: Instant,
     ) {
         let (time_str, tz_opt) = clock_display_parts(&self.config);
         let dot_color = if self.state.paused {
@@ -2922,28 +2747,7 @@ impl IslandApp {
             accent
         };
         let job = build_clock_layout_job(&time_str, tz_opt.as_deref(), text_col, muted, s);
-        if self.config.show_idle_mascot && !self.state.paused {
-            let play_secs = self.play_elapsed_secs(now);
-            let music = self
-                .media
-                .as_ref()
-                .is_some_and(|m| m.is_playing)
-                .then(|| mascot_music_motion(play_secs));
-            render_mascot_label(
-                ui,
-                20.0 * s,
-                self.config.idle_mascot_gap * s,
-                self.mascot_eye_offset,
-                self.mascot_eye_open,
-                music.is_some().then(|| mascot_glow_color(accent, text_col)),
-                text_col,
-                music,
-                job,
-                egui::Align::Center,
-            );
-        } else {
-            render_dot_label(ui, dot_color, 4.2 * s, job, egui::Align::Center);
-        }
+        render_dot_label(ui, dot_color, 4.2 * s, job, egui::Align::Center);
     }
 
     fn render_idle_custom_pill(
@@ -4366,7 +4170,7 @@ impl IslandApp {
         }
     }
 
-    fn render_overview_tab(&mut self, ui: &mut egui::Ui, now: Instant) {
+    fn render_overview_tab(&mut self, ui: &mut egui::Ui, _now: Instant) {
         let accent = self.effective_accent();
         let text_col = self.text_color32();
         let muted = self.muted_color32();
@@ -4418,35 +4222,6 @@ impl IslandApp {
             FontId::proportional(9.5 * s),
             muted,
         );
-        if self.config.show_idle_mascot {
-            let m_sz = 20.0 * s;
-            let m_rect = Rect::from_min_size(
-                Pos2::new(c_in.right() - m_sz, c_in.bottom() - m_sz),
-                Vec2::splat(m_sz),
-            );
-            let col = if self.state.paused { muted } else { text_col };
-            if !self.state.paused && self.media.as_ref().is_some_and(|m| m.is_playing) {
-                let secs = self.play_elapsed_secs(now);
-                paint_mascot_music(
-                    &cp,
-                    m_rect,
-                    self.mascot_eye_offset,
-                    self.mascot_eye_open,
-                    None,
-                    col,
-                    mascot_music_motion(secs),
-                );
-            } else {
-                paint_mascot_fx(
-                    &cp,
-                    m_rect,
-                    self.mascot_eye_offset,
-                    self.mascot_eye_open,
-                    None,
-                    col,
-                );
-            }
-        }
         let time_font = ui_bold_font((22.0 * s).min((c_in.width() * 0.22).max(14.0 * s)));
         cp.text(
             Pos2::new(c_in.left(), c_in.bottom() - 2.0 * s),
@@ -7647,14 +7422,8 @@ fn estimate_clock_pill_width(
     time_str: &str,
     tz_label: Option<&str>,
     scale: f32,
-    with_mascot: bool,
-    mascot_gap: f32,
 ) -> f32 {
-    let lead_and_gap = if with_mascot {
-        (20.0 + mascot_gap.max(0.0)) * scale
-    } else {
-        16.8 * scale
-    };
+    let lead_and_gap = 16.8 * scale;
     let time_w = (time_str.chars().count() as f32) * (7.6 * scale);
     let tz_w = tz_label
         .map(|tz| (2.0 + tz.chars().count() as f32) * (6.2 * scale))
@@ -8915,74 +8684,6 @@ fn render_dot_label(
     );
 }
 
-fn mascot_glow_color(accent: Color32, col: Color32) -> Color32 {
-    Color32::from_rgb(
-        lerp_u8(col.r(), accent.r().max(130), 0.42),
-        lerp_u8(col.g(), accent.g().max(150), 0.42),
-        lerp_u8(col.b(), accent.b().max(195), 0.42),
-    )
-}
-
-fn mascot_music_motion(time_secs: f32) -> MascotMusicMotion {
-    let t = time_secs.max(0.0);
-    // Hold eyes still briefly on playback start (and between groove phrases) before snapping left/right.
-    let cycle_len = 4.2_f32;
-    let cycle = t % cycle_len;
-    let cycle_idx = (t / cycle_len).floor() as u32;
-    let dir = if cycle_idx.is_multiple_of(2) {
-        1.0
-    } else {
-        -1.0
-    };
-
-    let (nod_x, pitch_x, yepii) = if (1.25..3.25).contains(&cycle) {
-        let phase = (cycle - 1.25) / 2.0;
-        let beat = phase * std::f32::consts::TAU * 1.5;
-        let env = (phase / 0.14).clamp(0.0, 1.0) * ((1.0 - phase) / 0.18).clamp(0.0, 1.0);
-        let nod = dir * env * ((beat.sin() * 2.1).tanh() / 2.1_f32.tanh());
-        let pitch = env * (beat * 2.0).sin().max(0.0).powf(1.35);
-        let yep = if (0.12..0.55).contains(&phase) {
-            let yp = (phase - 0.12) / 0.43;
-            (yp * std::f32::consts::PI).sin().powf(1.25)
-        } else {
-            0.0
-        };
-        (nod, pitch, yep)
-    } else {
-        (0.0, 0.0, 0.0)
-    };
-
-    let bars = [
-        0.35 + 0.65 * (0.5 + 0.5 * (t * 5.2 + 0.0).sin()),
-        0.35 + 0.65 * (0.5 + 0.5 * (t * 6.6 + 1.9).sin()),
-        0.35 + 0.65 * (0.5 + 0.5 * (t * 8.0 + 3.8).sin()),
-    ];
-    let dot = 0.42 + 0.58 * (0.5 + 0.5 * (t * 7.4 + 1.1).sin());
-    MascotMusicMotion {
-        bars,
-        dot,
-        nod_x,
-        pitch_x,
-        yepii,
-    }
-}
-
-fn mascot_blink_open_factor(elapsed_ms: f32) -> f32 {
-    if elapsed_ms <= 0.0 || elapsed_ms >= 170.0 {
-        1.0
-    } else if elapsed_ms < 72.0 {
-        let t = (elapsed_ms / 72.0).clamp(0.0, 1.0);
-        let smooth = t * t * (3.0 - 2.0 * t);
-        1.0 - smooth * 0.92
-    } else if elapsed_ms < 96.0 {
-        0.08
-    } else {
-        let t = ((elapsed_ms - 96.0) / 74.0).clamp(0.0, 1.0);
-        let smooth = t * t * (3.0 - 2.0 * t);
-        0.08 + smooth * 0.92
-    }
-}
-
 fn push_notification_history(history: &mut VecDeque<NotificationItem>, mut item: NotificationItem) {
     if item.timestamp == 0 {
         item.timestamp = chrono::Utc::now().timestamp().max(0) as u64;
@@ -8999,56 +8700,6 @@ fn hash_notif_icon(app_name: &str, rgba: &[u8]) -> u64 {
     app_name.hash(&mut h);
     rgba.hash(&mut h);
     h.finish()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_mascot_label(
-    ui: &mut egui::Ui,
-    mascot_size: f32,
-    gap: f32,
-    eye_offset: Vec2,
-    eye_open: f32,
-    glow_color: Option<Color32>,
-    mascot_color: Color32,
-    music: Option<MascotMusicMotion>,
-    job: LayoutJob,
-    align: egui::Align,
-) {
-    let galley = ui.painter().layout_job(job);
-    let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-    let gap = gap.max(0.0);
-    let total_w = mascot_size + gap + galley.size().x;
-    let start_x = aligned_galley_x(rect.left(), rect.width(), total_w, align);
-    let cy = rect.center().y;
-    let m_rect = Rect::from_center_size(
-        Pos2::new(start_x + mascot_size * 0.5, cy),
-        Vec2::splat(mascot_size),
-    );
-    if let Some(motion) = music {
-        paint_mascot_music(
-            ui.painter(),
-            m_rect,
-            eye_offset,
-            eye_open,
-            glow_color,
-            mascot_color,
-            motion,
-        );
-    } else {
-        paint_mascot_fx(
-            ui.painter(),
-            m_rect,
-            eye_offset,
-            eye_open,
-            glow_color,
-            mascot_color,
-        );
-    }
-    ui.painter().galley(
-        Pos2::new(start_x + mascot_size + gap, cy - galley.size().y * 0.5),
-        galley,
-        Color32::TRANSPARENT,
-    );
 }
 
 fn idle_pill_icon_kind(icon: IdlePillIcon) -> IconKind {
@@ -9340,10 +8991,9 @@ mod tests {
 
     #[test]
     fn clock_width_scales_automatically_and_stabilizes_digits() {
-        let short = estimate_clock_pill_width("12:34", None, 1.0, false, 7.0);
-        let secs = estimate_clock_pill_width("12:34:56", None, 1.0, false, 7.0);
-        let full_tz = estimate_clock_pill_width("11:34:56 PM", Some("WIB"), 1.0, false, 7.0);
-        let with_mascot = estimate_clock_pill_width("12:34", None, 1.0, true, 7.0);
+        let short = estimate_clock_pill_width("12:34", None, 1.0);
+        let secs = estimate_clock_pill_width("12:34:56", None, 1.0);
+        let full_tz = estimate_clock_pill_width("11:34:56 PM", Some("WIB"), 1.0);
         assert!(
             secs > short,
             "seconds should widen clock pill ({secs} <= {short})"
@@ -9351,10 +9001,6 @@ mod tests {
         assert!(
             full_tz > secs,
             "12h+tz should widen clock pill ({full_tz} <= {secs})"
-        );
-        assert!(
-            with_mascot > short,
-            "mascot badge should widen clock pill ({with_mascot} <= {short})"
         );
         assert_eq!(stabilized_clock_measure_text("01:23:45 AM"), "88:88:88 PM");
         assert_eq!(stabilized_clock_measure_text("09:05"), "88:88");
@@ -9388,15 +9034,11 @@ mod tests {
     }
 
     #[test]
-    fn gallery_grid_and_calendar_and_blink_helpers_are_consistent() {
+    fn gallery_grid_and_notification_history_helpers_are_consistent() {
         let slots8 = gallery_grid_layout(8, 400.0, 160.0, 6.0, 1.0);
         assert_eq!(slots8.len(), 8);
         assert!((slots8[0].1.width() - slots8[7].1.width()).abs() < 1.0);
         assert!(slots8[4].1.top() > slots8[0].1.bottom());
-
-        assert!((mascot_blink_open_factor(0.0) - 1.0).abs() < f32::EPSILON);
-        assert!(mascot_blink_open_factor(80.0) < 0.15);
-        assert!((mascot_blink_open_factor(170.0) - 1.0).abs() < f32::EPSILON);
 
         let mut hist = VecDeque::new();
         for i in 0..35u32 {
@@ -9414,14 +9056,6 @@ mod tests {
         }
         assert_eq!(hist.len(), 30);
         assert_eq!(hist.front().map(|n| n.id.as_str()), Some("id-34"));
-
-        let hold = mascot_music_motion(0.25);
-        assert!(hold.nod_x.abs() < f32::EPSILON);
-        assert!(hold.yepii.abs() < f32::EPSILON);
-        let motion = mascot_music_motion(1.65);
-        assert!(motion.yepii > 0.0);
-        assert!(motion.nod_x.abs() > 0.5 && motion.nod_x.abs() <= 1.0);
-        assert!((0.0..=1.0).contains(&motion.pitch_x));
 
         let gooey_style = SurfaceStyle {
             ear_w: 10.0,
@@ -9479,22 +9113,6 @@ mod tests {
             )),
         );
         assert!(!uv_mesh.vertices.is_empty());
-
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(32.0));
-            paint_mascot_music(
-                ui.painter(),
-                rect,
-                Vec2::new(0.4, -0.2),
-                0.85,
-                Some(Color32::from_rgb(120, 200, 255)),
-                Color32::WHITE,
-                motion,
-            );
-        });
-        assert!(!out.shapes.is_empty());
-        out.textures_delta.clear();
     }
 
     #[test]

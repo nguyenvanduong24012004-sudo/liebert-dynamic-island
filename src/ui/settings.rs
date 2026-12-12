@@ -18,7 +18,6 @@ use crate::platform::light::{self as platform_light, InstalledFont};
 pub use crate::ui::icons::SETTINGS_WINDOW_TITLE;
 use crate::ui::icons::{
     IconKind, NeutralRamp, SP_1, SP_2, SP_3, SP_4, SP_6, SettingsTab, icon_button, paint_icon,
-    paint_mascot,
 };
 use crate::ui::paint_slider_shape;
 
@@ -778,17 +777,7 @@ pub(crate) fn render_settings_tabs_body(ui: &mut egui::Ui, st: &mut SettingsBody
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = SP_2;
                         let (m_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                        let eye_dir = ui
-                            .input(|i| i.pointer.hover_pos())
-                            .map(|p| {
-                                let d = p - m_rect.center();
-                                Vec2::new(
-                                    (d.x / 180.0).clamp(-1.0, 1.0),
-                                    (d.y / 180.0).clamp(-1.0, 1.0),
-                                )
-                            })
-                            .unwrap_or(Vec2::ZERO);
-                        paint_mascot(ui.painter(), m_rect, eye_dir, pal.text_strong);
+                        paint_app_logo(ui, m_rect);
                         ui.label(
                             RichText::new("Liebert")
                                 .strong()
@@ -2238,22 +2227,7 @@ fn render_about_tab(
                 let (m_rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                 ui.painter()
                     .rect_filled(m_rect, CornerRadius::same(10), pal.subcard_bg);
-                let eye_dir = ui
-                    .input(|i| i.pointer.hover_pos())
-                    .map(|p| {
-                        let d = p - m_rect.center();
-                        Vec2::new(
-                            (d.x / 180.0).clamp(-1.0, 1.0),
-                            (d.y / 180.0).clamp(-1.0, 1.0),
-                        )
-                    })
-                    .unwrap_or(Vec2::ZERO);
-                paint_mascot(
-                    ui.painter(),
-                    Rect::from_center_size(m_rect.center(), Vec2::splat(28.0)),
-                    eye_dir,
-                    pal.text_strong,
-                );
+                paint_app_logo(ui, Rect::from_center_size(m_rect.center(), Vec2::splat(28.0)));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
@@ -2330,8 +2304,29 @@ fn render_about_tab(
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The application icon as a cached texture (decoded once from the bundled PNG).
+fn app_logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::NULL.with("liebert_app_logo_texture");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return tex;
+    }
+    let icon = crate::ui::app_icon_data();
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    let tex = ctx.load_texture("liebert-app-logo", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
 
+/// Paints the application icon into `rect` (used for the Settings header and About page).
+fn paint_app_logo(ui: &egui::Ui, rect: Rect) {
+    let tex = app_logo_texture(ui.ctx());
+    ui.painter().image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
 }

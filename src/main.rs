@@ -109,17 +109,7 @@ fn main() -> ExitCode {
             0.0
         };
         let initial_w = config.idle_width * config.scale + ear_w;
-        let initial_h = match config.idle_display {
-            crate::config::IdleDisplayMode::Auto
-            | crate::config::IdleDisplayMode::Clock
-            | crate::config::IdleDisplayMode::Minimal
-                if config.show_idle_mascot =>
-            {
-                34.0 * config.scale
-            }
-            _ => 30.0 * config.scale,
-        };
-        let initial_y = if config.notch_dock_mode {
+        let initial_h = 30.0 * config.scale;        let initial_y = if config.notch_dock_mode {
             0.0
         } else {
             config.top_offset_px
