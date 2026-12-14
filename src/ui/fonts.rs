@@ -182,7 +182,7 @@ fn apply_configured_fonts_with_options(
     }
 
     // Always register the lightweight primary system Bold face for expanded headers, bold clock,
-    // and notification titles even before heavy CJK bold lyric fonts are loaded lazily.
+    // and notification titles even before heavier CJK bold fonts are loaded.
     let bold_specs = platform_light::bold_fallback_fonts();
     let bold_count = if include_bold_lyrics {
         bold_specs.len()
@@ -250,8 +250,8 @@ fn apply_configured_fonts_with_options(
 pub fn install_base_fallback_fonts(ctx: &egui::Context) {
     for mut spec in platform_light::base_fallback_fonts() {
         if spec.family == FontFamilyTarget::Proportional {
-            // Also register system sans as fallback for LyricsBold so LyricsBold works even before
-            // bold fonts are lazily loaded for music playback.
+            // Also register system sans as fallback for the bold family so it works even before
+            // dedicated bold fonts are loaded.
             spec.family = FontFamilyTarget::All;
         }
         load_font_spec(ctx, &spec, FontPriority::Lowest);

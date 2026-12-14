@@ -35,7 +35,6 @@ use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_s
 use wayland_client::{Connection, QueueHandle};
 
 use crate::config::Config;
-use crate::lyrics;
 use crate::platform::{self, linux};
 use crate::tray::TrayController;
 use crate::ui::soft_render::SoftCanvas;
@@ -702,17 +701,13 @@ pub fn try_run_layer_shell(
         .map_err(|e| format!("Ping source insert failed: {e}"))?;
 
     let (event_tx, event_rx) = mpsc::channel();
-    let (lyrics_req_tx, lyrics_req_rx) = mpsc::channel();
-    let (media_cmd_tx, media_cmd_rx) = mpsc::channel();
     let (sysmon_cmd_tx, sysmon_cmd_rx) = mpsc::channel();
 
     let wake_ping = ping.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ping.ping());
 
     platform::spawn_listener(event_tx.clone(), wake.clone());
-    platform::spawn_media_listener(event_tx.clone(), media_cmd_rx, wake.clone());
     platform::spawn_fullscreen_watcher(event_tx.clone(), wake.clone());
-    lyrics::spawn_lyrics_worker(lyrics_req_rx, event_tx.clone(), wake.clone());
     crate::sysmon::spawn_sysmon_worker(
         sysmon_cmd_rx,
         config.taskbar_monitor_enabled
@@ -733,8 +728,6 @@ pub fn try_run_layer_shell(
         config,
         AppChannels {
             event_rx,
-            lyrics_req_tx,
-            media_cmd_tx,
             ui_ctrl_rx: None,
             daemon_tx: None,
             sysmon_cmd_tx: Some(sysmon_cmd_tx),

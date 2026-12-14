@@ -7,9 +7,7 @@ mod config;
 mod controls;
 mod daemon;
 mod ipc;
-mod lyrics;
 #[cfg(target_os = "linux")]
-mod net;
 mod platform;
 mod pomodoro;
 mod sound;
@@ -31,8 +29,7 @@ use eframe::egui;
 #[cfg(any(windows, target_os = "linux"))]
 use crate::config::Config;
 use crate::ipc::{DaemonSnapshot, DaemonToUi, UiToDaemon, read_msg, write_msg};
-use crate::lyrics::{LyricsData, LyricsRequest};
-use crate::platform::{MediaCommand, PlatformEvent};
+use crate::platform::PlatformEvent;
 use crate::ui::{AppChannels, SettingsIpcTarget, UiControlEvent};
 #[cfg(not(windows))]
 use crate::ui::{IslandApp, WINDOW_TITLE};
@@ -169,8 +166,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
 
     let (event_tx, event_rx) = mpsc::channel::<PlatformEvent>();
     let (ui_ctrl_tx, ui_ctrl_rx) = mpsc::channel::<UiControlEvent>();
-    let (lyrics_req_tx, lyrics_req_rx) = mpsc::channel::<LyricsRequest>();
-    let (media_cmd_tx, media_cmd_rx) = mpsc::channel::<MediaCommand>();
     let (daemon_tx, daemon_rx) = mpsc::channel::<UiToDaemon>();
     let (sysmon_cmd_tx, sysmon_cmd_rx) = mpsc::channel::<crate::sysmon::SysmonCommand>();
     let sysmon_event_tx = event_tx.clone();
@@ -199,23 +194,8 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
                         DaemonToUi::Status(status) => {
                             let _ = event_tx.send(PlatformEvent::Status(status));
                         }
-                        DaemonToUi::Media(track) => {
-                            let _ = event_tx
-                                .send(PlatformEvent::Media(track.map(platform::MediaTrack::from)));
-                        }
                         DaemonToUi::Fullscreen(fs_state) => {
                             let _ = event_tx.send(PlatformEvent::Fullscreen(fs_state));
-                        }
-                        DaemonToUi::LyricsLoaded {
-                            artist,
-                            title,
-                            lyrics,
-                        } => {
-                            let _ = event_tx.send(PlatformEvent::LyricsLoaded {
-                                artist,
-                                title,
-                                lyrics: LyricsData::from(lyrics),
-                            });
                         }
                         DaemonToUi::ConfigUpdated(cfg) => {
                             let _ = ui_ctrl_tx.send(UiControlEvent::ConfigUpdated(Box::new(cfg)));
@@ -247,18 +227,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
             .spawn(move || {
                 loop {
                     let mut sent_any = false;
-                    while let Ok(req) = lyrics_req_rx.try_recv() {
-                        if write_msg(&mut writer_stream, &UiToDaemon::LyricsRequest(req)).is_err() {
-                            return;
-                        }
-                        sent_any = true;
-                    }
-                    while let Ok(cmd) = media_cmd_rx.try_recv() {
-                        if write_msg(&mut writer_stream, &UiToDaemon::MediaCommand(cmd)).is_err() {
-                            return;
-                        }
-                        sent_any = true;
-                    }
                     while let Ok(msg) = daemon_rx.try_recv() {
                         if write_msg(&mut writer_stream, &msg).is_err() {
                             return;
@@ -292,8 +260,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
         let controls = controls::ControlsHandle::spawn(wake);
         let channels = AppChannels {
             event_rx,
-            lyrics_req_tx,
-            media_cmd_tx,
             ui_ctrl_rx: Some(ui_ctrl_rx),
             daemon_tx: Some(daemon_tx),
             sysmon_cmd_tx: Some(sysmon_cmd_tx),
@@ -373,8 +339,6 @@ fn run_ui_client(ipc_addr: &str, demo_mode: bool) -> ExitCode {
                     config,
                     AppChannels {
                         event_rx,
-                        lyrics_req_tx,
-                        media_cmd_tx,
                         ui_ctrl_rx: Some(ui_ctrl_rx),
                         daemon_tx: Some(daemon_tx),
                         sysmon_cmd_tx: Some(sysmon_cmd_tx),

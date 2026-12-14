@@ -65,9 +65,7 @@ windows = { version = "0.62", features = [
 eframe = { version = "0.37", default-features = false, features = ["glow", "clipboard", "x11"] }
 egui_glow = "0.37"
 
-# Only the Linux build downloads anything (album art); the Windows build has no network code.
 [target.'cfg(target_os = "linux")'.dependencies]
-ureq = "3.5"
 libc = "0.2"
 zbus = "6.5"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

@@ -8,8 +8,7 @@ pub use fonts::apply_configured_fonts;
 #[cfg(windows)]
 pub use fonts::apply_taskbar_fonts_light;
 pub use fonts::{
-    apply_configured_fonts_light, find_bold_sibling_font, load_font_blob, load_font_spec,
-    lyrics_bold_family, ui_bold_font,
+    apply_configured_fonts_light, load_font_spec, ui_bold_font,
 };
 pub(crate) use icons::NeutralRamp;
 pub(crate) use icons::{IconKind, icon_button};
@@ -19,7 +18,7 @@ pub mod taskbar;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashSet, VecDeque};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -30,21 +29,19 @@ use egui::{
     ViewportCommand,
     text::{LayoutJob, TextFormat},
 };
-use epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+use epaint::text::FontPriority;
 use epaint::{RectShape, Vertex, WHITE_UV};
 
 use crate::battery::BatteryAlertTracker;
 use crate::clock::format_clock_with_date;
 use crate::config::{
-    BackgroundMaterial, Config, IdleDisplayMode, IdlePillIcon, KaraokeLyricMode,
-    SliderShape, TextAlign, ThemeMode,
+    BackgroundMaterial, Config, IdleDisplayMode, IdlePillIcon,
+    TextAlign, ThemeMode,
 };
 use crate::controls::{ControlsCommand, SystemControlsSnapshot};
 use crate::ipc::{DaemonSnapshot, UiToDaemon};
-use crate::lyrics::{LyricsData, LyricsRequest, active_karaoke};
 use crate::platform::{
-    self, CjkScript, ExtraScript, FullscreenState, HoverPollInput, InstalledFont, MediaCommand,
-    MediaTrack, PlatformEvent,
+    self, CjkScript, ExtraScript, FullscreenState, HoverPollInput, InstalledFont, PlatformEvent,
 };
 use crate::pomodoro::{PomodoroPhase, PomodoroTimer};
 use crate::sound;
@@ -213,8 +210,6 @@ pub enum UiControlEvent {
 
 pub struct AppChannels {
     pub event_rx: mpsc::Receiver<PlatformEvent>,
-    pub lyrics_req_tx: mpsc::Sender<LyricsRequest>,
-    pub media_cmd_tx: mpsc::Sender<MediaCommand>,
     pub ui_ctrl_rx: Option<mpsc::Receiver<UiControlEvent>>,
     pub daemon_tx: Option<mpsc::Sender<UiToDaemon>>,
     pub sysmon_cmd_tx: Option<mpsc::Sender<SysmonCommand>>,
@@ -222,19 +217,6 @@ pub struct AppChannels {
     pub controls_snap_rx: Option<mpsc::Receiver<SystemControlsSnapshot>>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct PillLyricTransition {
-    active_key: Option<(String, String, usize, String)>,
-    prev_text: Option<String>,
-    prev_progress: f32,
-    prev_translation: Option<String>,
-    curr_progress: f32,
-    curr_translation: Option<String>,
-    started_at: Option<Instant>,
-    direction: f32,
-}
-
-const PILL_LYRIC_TRANSITION_MS: u64 = 240;
 const NOTIF_GOOEY_MS: u64 = 460;
 
 /// Short fade/slide applied to incoming tab content after a next/prev switch.
@@ -253,51 +235,13 @@ struct PendingTabSwitch {
 
 const TAB_TRANSITION_MS: u64 = 180;
 
-#[derive(Debug, Clone, PartialEq)]
-struct LyricHeightCache {
-    key: (
-        String,
-        String,
-        u32,
-        u32,
-        usize,
-        KaraokeLyricMode,
-        bool,
-        bool,
-        String,
-        bool,
-    ),
-    heights: Vec<f32>,
-}
-
-pub(crate) fn paint_slider_shape(
-    painter: &egui::Painter,
-    rect: Rect,
-    shape: SliderShape,
-    color: Color32,
-) {
-    IslandApp::paint_slider_shape(painter, rect, shape, color);
-}
-
 pub struct IslandApp {
     config: Config,
     state: IslandState,
     channels: AppChannels,
     tray: Option<TrayController>,
-    media: Option<MediaTrack>,
-    lyrics: LyricsData,
-    last_lyrics_key: Option<(String, String)>,
-    last_lyrics_had_duration: bool,
-    album_art_tex: Option<TextureHandle>,
-    album_art_key: Option<(String, String, Option<u64>)>,
-    album_art_fingerprint: Option<(usize, usize, u64, u64)>,
-    album_art_blur_tex: Option<TextureHandle>,
-    gradient_tex: Option<TextureHandle>,
-    gradient_key: Option<([u8; 4], [u8; 3], bool)>,
     loaded_cjk_scripts: u8,
     loaded_extra_scripts: u8,
-    cjk_scanned_key: Option<(String, String, usize)>,
-    lyric_height_cache: Option<LyricHeightCache>,
     active_tab: IslandTab,
     tab_switch: Option<TabSwitch>,
     pending_tab_switch: Option<PendingTabSwitch>,
@@ -306,7 +250,6 @@ pub struct IslandApp {
     tab_swipe_drag_consumed: bool,
     slider_dock_hover: f32,
     volume_popup_open: bool,
-    lyrics_volume_popup_open: bool,
     screenshot_hide_until: Option<Instant>,
     controls_modal: Option<ControlsModal>,
     controls_modal_at: Option<Instant>,
@@ -345,22 +288,17 @@ pub struct IslandApp {
     applied_font_name: String,
     hidden_since: Option<Instant>,
     allow_close: bool,
-    pill_lyric_anim: PillLyricTransition,
     system_metrics: SystemMetrics,
     battery_alerts: BatteryAlertTracker,
     clock_auto_width: Option<f32>,
     clock_width_cache: Option<(String, f32)>,
-    music_scroll_focus_key: Option<(String, String, usize)>,
-    bold_fonts_loaded: bool,
     notification_history: VecDeque<NotificationItem>,
     notif_expanded_groups: HashSet<String>,
     notif_icon_cache: Vec<(String, u64, TextureHandle)>,
     acrylic_grain_tex: Option<TextureHandle>,
     notif_swipe: Option<(String, f32)>,
-    pending_user_seek_until: Option<Instant>,
     hover_dwell_since: Option<Instant>,
     holder_items: Vec<HolderItem>,
-    music_play_started_at: Option<Instant>,
     notif_gooey_started_at: Option<Instant>,
     controls: SystemControlsSnapshot,
     controls_polling_active: bool,
@@ -415,20 +353,8 @@ impl IslandApp {
             state,
             channels,
             tray,
-            media: None,
-            lyrics: LyricsData::NotFound,
-            last_lyrics_key: None,
-            last_lyrics_had_duration: false,
-            album_art_tex: None,
-            album_art_key: None,
-            album_art_fingerprint: None,
-            album_art_blur_tex: None,
-            gradient_tex: None,
-            gradient_key: None,
             loaded_cjk_scripts: 0,
             loaded_extra_scripts: 0,
-            cjk_scanned_key: None,
-            lyric_height_cache: None,
             system_metrics: SystemMetrics::default(),
             battery_alerts: BatteryAlertTracker::default(),
             active_tab: IslandTab::Overview,
@@ -467,25 +393,19 @@ impl IslandApp {
             applied_font_name,
             hidden_since: None,
             allow_close: false,
-            pill_lyric_anim: PillLyricTransition::default(),
             clock_auto_width: None,
             clock_width_cache: None,
-            music_scroll_focus_key: None,
-            bold_fonts_loaded: false,
             notification_history: VecDeque::new(),
             notif_expanded_groups: HashSet::new(),
             notif_icon_cache: Vec::new(),
             acrylic_grain_tex: None,
             notif_swipe: None,
-            pending_user_seek_until: None,
             hover_dwell_since: None,
             holder_items: Vec::new(),
-            music_play_started_at: None,
             notif_gooey_started_at: None,
             controls: SystemControlsSnapshot::default(),
             controls_polling_active: false,
             volume_popup_open: false,
-            lyrics_volume_popup_open: false,
             screenshot_hide_until: None,
             controls_modal: None,
             controls_modal_at: None,
@@ -497,32 +417,6 @@ impl IslandApp {
             sys_storage_expanded: false,
             last_config_idle_display,
             last_sysmon_enabled: None,
-        }
-    }
-
-    fn ensure_bold_lyrics_fonts_loaded(&mut self, ctx: &egui::Context) {
-        if self.bold_fonts_loaded {
-            return;
-        }
-        self.bold_fonts_loaded = true;
-        if !self.config.font_name.trim().is_empty() {
-            let installed = platform::list_installed_fonts();
-            if let Some(bold_sib) = find_bold_sibling_font(&installed, self.config.font_name.trim())
-                && let Some(blob) = load_font_blob(&bold_sib.path)
-            {
-                let font_data = egui::FontData::from_blob(blob, 0);
-                ctx.add_font(FontInsert::new(
-                    "user_selected_bold_font",
-                    font_data,
-                    vec![InsertFontFamily {
-                        family: lyrics_bold_family(),
-                        priority: FontPriority::Highest,
-                    }],
-                ));
-            }
-        }
-        for spec in platform::bold_fallback_fonts() {
-            load_font_spec(ctx, &spec, FontPriority::Highest);
         }
     }
 
@@ -872,115 +766,6 @@ impl IslandApp {
         }
     }
 
-    fn ensure_cjk_fonts_for_lyrics(&mut self, ctx: &egui::Context) {
-        let len = match &self.lyrics {
-            LyricsData::Synced(lines) => lines.len(),
-            LyricsData::Plain(lines) => lines.len(),
-            _ => return,
-        };
-        let key = self
-            .last_lyrics_key
-            .as_ref()
-            .map(|(a, t)| (a.clone(), t.clone(), len));
-        if key.is_some() && key == self.cjk_scanned_key {
-            return;
-        }
-        self.cjk_scanned_key = key;
-        let lines_iter: Vec<String> = match &self.lyrics {
-            LyricsData::Synced(lines) => lines
-                .iter()
-                .flat_map(|l| {
-                    std::iter::once(l.text.clone())
-                        .chain(l.romaji.clone())
-                        .chain(l.translation.clone())
-                })
-                .collect(),
-            LyricsData::Plain(lines) => lines
-                .iter()
-                .flat_map(|l| {
-                    std::iter::once(l.text.clone())
-                        .chain(l.romaji.clone())
-                        .chain(l.translation.clone())
-                })
-                .collect(),
-            _ => return,
-        };
-        for text in lines_iter {
-            self.ensure_cjk_font_loaded_for_text(ctx, &text);
-            if self.loaded_cjk_scripts == 0b11 && self.loaded_extra_scripts == 0b111 {
-                break;
-            }
-        }
-    }
-
-    fn ensure_lyrics_requested_for_media(&mut self, ctx: &egui::Context) {
-        let Some((artist, title, has_dur)) = self
-            .media
-            .as_ref()
-            .map(|t| (t.artist.clone(), t.title.clone(), t.duration_ms > 0))
-        else {
-            return;
-        };
-        let key = (artist.clone(), title.clone());
-        let key_changed = self.last_lyrics_key.as_ref() != Some(&key);
-        let duration_arrived = !key_changed
-            && has_dur
-            && !self.last_lyrics_had_duration
-            && matches!(self.lyrics, LyricsData::NotFound | LyricsData::Plain(_));
-        if key_changed || duration_arrived {
-            self.ensure_cjk_font_loaded_for_text(ctx, &title);
-            self.ensure_cjk_font_loaded_for_text(ctx, &artist);
-            self.last_lyrics_key = Some(key);
-            self.last_lyrics_had_duration = has_dur;
-            self.request_lyrics_for_current();
-        }
-    }
-
-    fn lyric_fetch_opts(&self) -> (bool, bool, KaraokeLyricMode, bool, String) {
-        (
-            self.config.show_lyrics,
-            self.config.romaji_lyrics,
-            self.config.karaoke_lyric_mode,
-            self.config.translate_lyrics,
-            self.config.lyric_translate_lang.clone(),
-        )
-    }
-
-    fn needs_lyrics_translation(&self) -> bool {
-        (self.config.translate_lyrics
-            || self.config.karaoke_lyric_mode == KaraokeLyricMode::Translate)
-            && !self.config.lyric_translate_lang.trim().is_empty()
-    }
-
-    fn request_lyrics_for_current(&mut self) {
-        if !self.config.show_lyrics {
-            self.lyrics = LyricsData::NotFound;
-            self.lyric_height_cache = None;
-            return;
-        }
-        let Some((artist, title)) = self.last_lyrics_key.clone() else {
-            return;
-        };
-        let translate_lang = self
-            .needs_lyrics_translation()
-            .then(|| self.config.lyric_translate_lang.clone());
-        let duration_secs = self
-            .media
-            .as_ref()
-            .and_then(|m| (m.duration_ms > 0).then_some(m.duration_ms / 1000));
-        self.lyrics = LyricsData::Loading;
-        self.lyric_height_cache = None;
-        self.cjk_scanned_key = None;
-        let _ = self.channels.lyrics_req_tx.send(LyricsRequest {
-            artist,
-            title,
-            duration_secs,
-            translate_lang,
-            need_romaji: self.config.romaji_lyrics
-                || self.config.karaoke_lyric_mode == KaraokeLyricMode::Romaji,
-        });
-    }
-
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn system_metrics(&self) -> &SystemMetrics {
         &self.system_metrics
@@ -1000,108 +785,6 @@ impl IslandApp {
         if let Some(tray) = &self.tray {
             tray.update_status(&self.state.listener_status, self.state.paused);
         }
-    }
-
-    fn current_playback_ms(&self, now: Instant) -> u64 {
-        let Some(track) = &self.media else {
-            return 0;
-        };
-        let raw = if track.is_playing {
-            track.position_ms + now.saturating_duration_since(track.updated_at).as_millis() as u64
-        } else {
-            track.position_ms
-        };
-        if track.duration_ms > 0 {
-            raw.min(track.duration_ms)
-        } else {
-            raw
-        }
-    }
-
-    fn current_lyric_ms(&self, now: Instant) -> u64 {
-        let base = self.current_playback_ms(now) as i64;
-        (base + self.config.lyric_offset_ms).max(0) as u64
-    }
-
-    fn current_pill_lyric_snapshot(
-        &self,
-        now: Instant,
-    ) -> Option<(String, String, usize, String, f32, Option<String>)> {
-        let track = self.media.as_ref()?;
-        let k = active_karaoke(&self.lyrics, self.current_lyric_ms(now))?;
-        let main_text = match self.config.karaoke_lyric_mode {
-            KaraokeLyricMode::Romaji => k.romaji.unwrap_or(k.text),
-            KaraokeLyricMode::Translate => k.translation.unwrap_or(k.text),
-            KaraokeLyricMode::Original => k.text,
-        };
-        let tr_text = if self.config.show_pill_translation && self.config.translate_lyrics {
-            k.translation
-                .filter(|t| !t.trim().eq_ignore_ascii_case(main_text.trim()))
-                .map(str::to_owned)
-        } else {
-            None
-        };
-        let prog = if self.config.karaoke_lyrics {
-            k.progress
-        } else {
-            1.0
-        };
-        Some((
-            track.artist.clone(),
-            track.title.clone(),
-            k.line_index,
-            main_text.to_owned(),
-            prog,
-            tr_text,
-        ))
-    }
-
-    fn update_pill_lyric_transition(&mut self, now: Instant) -> bool {
-        let Some((artist, title, line_index, text, progress, translation)) =
-            self.current_pill_lyric_snapshot(now)
-        else {
-            self.pill_lyric_anim = PillLyricTransition::default();
-            return false;
-        };
-
-        let key = (artist, title, line_index, text);
-        if let Some(prev_key) = &self.pill_lyric_anim.active_key {
-            if prev_key != &key {
-                let same_song = prev_key.0 == key.0 && prev_key.1 == key.1;
-                if same_song {
-                    self.pill_lyric_anim.prev_text = Some(prev_key.3.clone());
-                    self.pill_lyric_anim.prev_progress = self.pill_lyric_anim.curr_progress;
-                    self.pill_lyric_anim.prev_translation =
-                        self.pill_lyric_anim.curr_translation.take();
-                    self.pill_lyric_anim.started_at = Some(now);
-                    self.pill_lyric_anim.direction =
-                        if line_index < prev_key.2 { -1.0 } else { 1.0 };
-                } else {
-                    self.pill_lyric_anim.prev_text = None;
-                    self.pill_lyric_anim.prev_progress = 1.0;
-                    self.pill_lyric_anim.prev_translation = None;
-                    self.pill_lyric_anim.started_at = None;
-                }
-                self.pill_lyric_anim.active_key = Some(key);
-            }
-        } else {
-            self.pill_lyric_anim.active_key = Some(key);
-        }
-        self.pill_lyric_anim.curr_progress = progress;
-        self.pill_lyric_anim.curr_translation = translation;
-
-        let active_anim = lyric_transition_state(
-            self.pill_lyric_anim.started_at,
-            self.pill_lyric_anim.direction,
-            now,
-        )
-        .is_some();
-        if !active_anim {
-            self.pill_lyric_anim.prev_text = None;
-            self.pill_lyric_anim.prev_translation = None;
-            self.pill_lyric_anim.started_at = None;
-        }
-        active_anim
     }
 
     fn handle_events(&mut self, ctx: &egui::Context, now: Instant) -> (bool, bool) {
@@ -1146,93 +829,6 @@ impl IslandApp {
                     self.last_fullscreen_windowed = fs_state.windowed;
                     self.last_fullscreen_app = fs_state.app_name;
                     self.last_fullscreen_is_game = fs_state.is_game;
-                }
-                PlatformEvent::Media(track) => {
-                    let next_track = track.map(|mut t| {
-                        // Suppress small backward timeline jitter from WinRT SMTC / MPRIS2 polls
-                        // on the same playing track so white karaoke highlight never blinks backward.
-                        if t.is_playing
-                            && self
-                                .pending_user_seek_until
-                                .is_none_or(|until| now >= until)
-                            && let Some(prev) = &self.media
-                            && prev.is_playing
-                            && prev.artist == t.artist
-                            && prev.title == t.title
-                        {
-                            let prev_ms = self.current_playback_ms(now);
-                            if t.position_ms < prev_ms && prev_ms - t.position_ms < 750 {
-                                t.position_ms = prev_ms;
-                                t.updated_at = now;
-                            }
-                        }
-                        t
-                    });
-                    let track_changed = match (&self.media, &next_track) {
-                        (Some(prev), Some(next)) => {
-                            !prev.artist.eq_ignore_ascii_case(&next.artist)
-                                || !prev.title.eq_ignore_ascii_case(&next.title)
-                        }
-                        (None, Some(_)) => true,
-                        _ => false,
-                    };
-                    self.media = next_track;
-                    if track_changed {
-                        self.lyrics = LyricsData::Loading;
-                        self.music_scroll_focus_key = None;
-                    }
-                    if self.media.is_some() {
-                        self.ensure_bold_lyrics_fonts_loaded(ctx);
-                        self.ensure_lyrics_requested_for_media(ctx);
-                    } else {
-                        self.last_lyrics_key = None;
-                        self.last_lyrics_had_duration = false;
-                        self.lyrics = LyricsData::NotFound;
-                        self.music_scroll_focus_key = None;
-                        self.lyric_height_cache = None;
-                        self.gradient_tex = None;
-                        self.gradient_key = None;
-                        self.album_art_tex = None;
-                        self.album_art_key = None;
-                        self.album_art_fingerprint = None;
-                        platform::trim_heap();
-                    }
-                }
-                PlatformEvent::LyricsLoaded {
-                    artist,
-                    title,
-                    lyrics,
-                } => {
-                    let media_matches = self.media.as_ref().is_some_and(|m| {
-                        m.artist.trim().eq_ignore_ascii_case(artist.trim())
-                            && m.title.trim().eq_ignore_ascii_case(title.trim())
-                    });
-                    let key_matches = self.last_lyrics_key.as_ref().is_some_and(|(a, t)| {
-                        a.trim().eq_ignore_ascii_case(artist.trim())
-                            && t.trim().eq_ignore_ascii_case(title.trim())
-                    });
-                    if media_matches && key_matches {
-                        // Progressive enrichment sends the same lines with more fields filled
-                        // in. Keep the measured layout and font scan when the text is unchanged
-                        // so partial updates do not flicker or re-scan every batch.
-                        let same_lines = match (&self.lyrics, &lyrics) {
-                            (LyricsData::Synced(a), LyricsData::Synced(b)) => {
-                                a.len() == b.len()
-                                    && a.iter().zip(b.iter()).all(|(x, y)| x.text == y.text)
-                            }
-                            (LyricsData::Plain(a), LyricsData::Plain(b)) => {
-                                a.len() == b.len()
-                                    && a.iter().zip(b.iter()).all(|(x, y)| x.text == y.text)
-                            }
-                            _ => false,
-                        };
-                        self.lyrics = lyrics;
-                        if !same_lines {
-                            self.lyric_height_cache = None;
-                            self.cjk_scanned_key = None;
-                        }
-                        self.ensure_cjk_fonts_for_lyrics(ctx);
-                    }
                 }
                 PlatformEvent::SystemMetrics(metrics) => {
                     if let Some((title, body)) = self.battery_alerts.check(
@@ -1361,49 +957,6 @@ impl IslandApp {
         if let Some(item) = snap.active_notification {
             self.record_notification(item, now);
         }
-        self.media = snap.media.map(MediaTrack::from);
-        if let Some((title, artist)) = self
-            .media
-            .as_ref()
-            .map(|t| (t.title.clone(), t.artist.clone()))
-        {
-            self.ensure_bold_lyrics_fonts_loaded(ctx);
-            self.ensure_cjk_font_loaded_for_text(ctx, &title);
-            self.ensure_cjk_font_loaded_for_text(ctx, &artist);
-        }
-        let snap_matches_media = self.media.as_ref().is_some_and(|m| {
-            snap.lyrics_key.as_ref().is_some_and(|(a, t)| {
-                a.trim().eq_ignore_ascii_case(m.artist.trim())
-                    && t.trim().eq_ignore_ascii_case(m.title.trim())
-            })
-        });
-        if snap_matches_media {
-            self.last_lyrics_key = snap.lyrics_key;
-            self.lyrics = LyricsData::from(snap.lyrics);
-            self.lyric_height_cache = None;
-            self.cjk_scanned_key = None;
-            self.ensure_cjk_fonts_for_lyrics(ctx);
-            let missing_tr = self.needs_lyrics_translation()
-                && match &self.lyrics {
-                    LyricsData::Synced(lines) => {
-                        !lines.is_empty() && lines.iter().all(|l| l.translation.is_none())
-                    }
-                    LyricsData::Plain(lines) => {
-                        !lines.is_empty() && lines.iter().all(|l| l.translation.is_none())
-                    }
-                    _ => false,
-                };
-            if missing_tr {
-                self.request_lyrics_for_current();
-            }
-        } else {
-            self.last_lyrics_key = None;
-            self.last_lyrics_had_duration = false;
-            self.lyrics = LyricsData::NotFound;
-            if self.media.is_some() {
-                self.ensure_lyrics_requested_for_media(ctx);
-            }
-        }
         platform::update_foreground_cache(snap.fullscreen.clone());
         self.last_fullscreen_exclusive = snap.fullscreen.exclusive;
         self.last_fullscreen_windowed = snap.fullscreen.windowed;
@@ -1427,13 +980,6 @@ impl IslandApp {
     }
 
     fn effective_accent_rgb(&self) -> [u8; 3] {
-        if self.config.dynamic_album_color
-            && let Some(track) = &self.media
-            && let Some(art) = &track.album_art
-            && let Some(dom) = art.dominant_rgb
-        {
-            return dom;
-        }
         self.config.accent_color
     }
 
@@ -1526,7 +1072,6 @@ impl IslandApp {
     fn sync_runtime_config(
         &mut self,
         ctx: &egui::Context,
-        prev_lyric_opts: (bool, bool, KaraokeLyricMode, bool, String),
         now: Instant,
     ) {
         if !visible_tabs(&self.config).contains(&self.active_tab) {
@@ -1537,18 +1082,11 @@ impl IslandApp {
             self.active_tab = IslandTab::Overview;
         }
         self.push_sysmon_config_if_needed(true);
-        if self.lyric_fetch_opts() != prev_lyric_opts {
-            self.request_lyrics_for_current();
-        }
         if self.config.font_name != self.applied_font_name {
             self.applied_font_name = self.config.font_name.clone();
             apply_configured_fonts_light(ctx, &self.applied_font_name);
-            self.bold_fonts_loaded = false;
             self.loaded_cjk_scripts = 0;
             self.loaded_extra_scripts = 0;
-            if self.media.is_some() {
-                self.ensure_bold_lyrics_fonts_loaded(ctx);
-            }
         }
         self.pomodoro.sync_durations(
             self.config.pomodoro_focus_mins,
@@ -1575,9 +1113,8 @@ impl IslandApp {
 
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub fn apply_external_config(&mut self, cfg: Config, ctx: &egui::Context) {
-        let prev_lyric_opts = self.lyric_fetch_opts();
         self.config = cfg;
-        self.sync_runtime_config(ctx, prev_lyric_opts, Instant::now());
+        self.sync_runtime_config(ctx, Instant::now());
         ctx.request_repaint();
     }
 
@@ -1815,7 +1352,6 @@ impl IslandApp {
             self.last_visual_state = self.state.visual;
             if prev_v == IslandVisualState::Expanded && self.state.visual == IslandVisualState::Idle
             {
-                self.lyric_height_cache = None;
                 self.pending_tab_switch = None;
                 ctx.forget_all_images();
                 platform::trim_heap();
@@ -1846,13 +1382,8 @@ impl IslandApp {
         if visibility_changed {
             self.last_visible = visible;
             if !visible {
-                self.album_art_blur_tex = None;
                 platform::trim_heap();
             }
-        }
-        if self.state.visual != IslandVisualState::Expanded && self.album_art_blur_tex.is_some() {
-            self.album_art_blur_tex = None;
-            platform::trim_heap();
         }
         if mode == OverlayBackendMode::Eframe {
             if became_visible {
@@ -1985,13 +1516,6 @@ impl IslandApp {
         }
 
 
-        let playing_music =
-            self.config.show_lyrics && self.media.as_ref().is_some_and(|m| m.is_playing);
-        if playing_music && !self.state.paused {
-            let _ = self.music_play_started_at.get_or_insert(now);
-        } else {
-            self.music_play_started_at = None;
-        }
         let gooey_animating =
             if self.state.active.is_some() && self.state.visual == IslandVisualState::Compact {
                 match self.notif_gooey_started_at {
@@ -2011,18 +1535,6 @@ impl IslandApp {
                 self.notif_gooey_started_at = None;
                 false
             };
-        let playing_lyrics = playing_music && matches!(self.lyrics, LyricsData::Synced(_));
-        let showing_idle_bars =
-            self.state.visual == IslandVisualState::Idle && playing_music;
-        let pill_lyric_animating = if self.config.show_lyrics
-            && self.media.is_some()
-            && self.state.visual == IslandVisualState::Idle
-        {
-            self.update_pill_lyric_transition(now)
-        } else {
-            let _ = self.update_pill_lyric_transition(now);
-            false
-        };
         let showing_live_seconds = self.state.visual == IslandVisualState::Idle
             && self.effective_idle_mode() == IdleDisplayMode::Clock
             && self.config.clock_show_seconds;
@@ -2059,7 +1571,6 @@ impl IslandApp {
             || vis_animating
             || hover_changed
             || fs_changed
-            || pill_lyric_animating
             || tab_switching
             || gooey_animating
             || dock_animating
@@ -2070,15 +1581,10 @@ impl IslandApp {
             Duration::from_millis(250)
         } else if notif_countdown_animating {
             Duration::from_millis(16)
-        } else if (playing_lyrics && self.config.karaoke_lyrics)
-            || showing_idle_bars
-            || battery_charging_animating
-        {
+        } else if battery_charging_animating {
             Duration::from_millis(20)
         } else if idle_battery_animating {
             Duration::from_millis(40)
-        } else if playing_lyrics {
-            Duration::from_millis(250)
         } else if showing_live_seconds || pomodoro_running {
             if quiet_idle {
                 // Sleep until just after the next whole second.
@@ -2368,7 +1874,6 @@ impl IslandApp {
             self.installed_fonts = None;
         }
 
-        let prev_lyric_opts = self.lyric_fetch_opts();
         let mut config_dirty = false;
         let mut test_notif_req = false;
         render_settings_viewport(
@@ -2389,7 +1894,7 @@ impl IslandApp {
             ctx.request_repaint();
         }
         if config_dirty {
-            self.sync_runtime_config(&ctx, prev_lyric_opts, now);
+            self.sync_runtime_config(&ctx, now);
             self.push_sysmon_config_if_needed(true);
             if let Some(tx) = &self.channels.daemon_tx {
                 let _ = tx.send(UiToDaemon::ConfigSaved(self.config.clone()));
@@ -3096,7 +2601,6 @@ impl IslandApp {
             return;
         }
         self.volume_popup_open = false;
-        self.lyrics_volume_popup_open = false;
         self.controls_modal = None;
         self.controls_modal_at = None;
         self.controls_modal_closing = None;
@@ -3406,7 +2910,6 @@ impl IslandApp {
                 }
                 ctx.request_repaint();
             }
-            self.music_scroll_focus_key = None;
             return;
         }
 
@@ -3696,7 +3199,6 @@ impl IslandApp {
         let is_light = self.is_light_surface();
         let s = self.config.scale;
 
-        let prev_lyric_opts = self.lyric_fetch_opts();
         let total = self.notification_history.len();
 
         ui.horizontal(|ui| {
@@ -3786,7 +3288,7 @@ impl IslandApp {
                     .clicked()
                 {
                     self.config.show_notifications = !self.config.show_notifications;
-                    self.sync_runtime_config(ctx, prev_lyric_opts, now);
+                    self.sync_runtime_config(ctx, now);
                     let _ = self.config.save();
                     self.sync_tray();
                 }
@@ -4243,7 +3745,7 @@ impl IslandApp {
             Vec2::new(stack_w, row_h),
         );
 
-        // Slot A: Media (if enabled) otherwise Notifications.
+        // Slot A: Notifications.
         let slot_a_tab = IslandTab::Notifications;
         let resp_a = ui
             .interact(row_a_rect, ui.scope_id().with("home_row_a"), Sense::click())
@@ -4522,215 +4024,6 @@ impl IslandApp {
             let angle = -TAU / 4.0 + TAU * phase.rem_euclid(1.0);
             let pos = center + Vec2::new(angle.cos(), angle.sin()) * radius;
             painter.circle_filled(pos, thickness * 0.85, ui.visuals().strong_text_color());
-        }
-    }
-
-    pub(crate) fn paint_slider_shape(
-        painter: &egui::Painter,
-        rect: Rect,
-        shape: SliderShape,
-        color: Color32,
-    ) {
-        fn fan(painter: &egui::Painter, center: Pos2, points: &[Pos2], color: Color32) {
-            for i in 0..points.len() {
-                painter.add(Shape::convex_polygon(
-                    vec![center, points[i], points[(i + 1) % points.len()]],
-                    color,
-                    Stroke::NONE,
-                ));
-            }
-        }
-
-        let c = rect.center();
-        let s = rect.height().max(2.0);
-        let r = s * 0.24;
-        match shape {
-            SliderShape::Pixel => {
-                let w = s * 0.62;
-                let h = s * 0.44;
-                painter.rect_filled(
-                    Rect::from_center_size(c, Vec2::new(w, h)),
-                    CornerRadius::same(1),
-                    color,
-                );
-            }
-            SliderShape::Google => {
-                let colors = [
-                    Color32::from_rgb(66, 133, 244),
-                    Color32::from_rgb(234, 67, 53),
-                    Color32::from_rgb(251, 188, 5),
-                    Color32::from_rgb(52, 168, 83),
-                ];
-                let use_brand = color.a() >= 180;
-                for (i, dx) in [-0.30, -0.10, 0.10, 0.30].into_iter().enumerate() {
-                    let dot_c = if use_brand { colors[i] } else { color };
-                    painter.circle_filled(c + Vec2::new(dx * rect.width(), 0.0), r * 0.62, dot_c);
-                }
-            }
-            SliderShape::Heart => {
-                let lobe_r = r * 0.78;
-                let lobe_y = c.y - r * 0.46;
-                painter.circle_filled(Pos2::new(c.x - lobe_r * 0.74, lobe_y), lobe_r, color);
-                painter.circle_filled(Pos2::new(c.x + lobe_r * 0.74, lobe_y), lobe_r, color);
-                fan(
-                    painter,
-                    Pos2::new(c.x, c.y + r * 0.15),
-                    &[
-                        Pos2::new(c.x - lobe_r * 1.46, lobe_y + lobe_r * 0.25),
-                        Pos2::new(c.x + lobe_r * 1.46, lobe_y + lobe_r * 0.25),
-                        Pos2::new(c.x, c.y + r * 1.48),
-                    ],
-                    color,
-                );
-            }
-            SliderShape::Comet => {
-                painter.circle_filled(c + Vec2::new(r * 1.25, 0.0), r * 0.96, color);
-                for (i, (dx, sc, af)) in [
-                    (-0.22_f32, 0.72_f32, 0.78_f32),
-                    (-0.52, 0.50, 0.50),
-                    (-0.78, 0.34, 0.30),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let _ = i;
-                    painter.circle_filled(
-                        c + Vec2::new(dx * s, 0.0),
-                        r * sc,
-                        scale_color_alpha(color, af),
-                    );
-                }
-            }
-            SliderShape::Hearts => {
-                for dx in [-0.26, 0.26] {
-                    let h = c + Vec2::new(dx * s, 0.0);
-                    let lr = r * 0.44;
-                    painter.circle_filled(h + Vec2::new(-lr * 0.72, -lr * 0.55), lr, color);
-                    painter.circle_filled(h + Vec2::new(lr * 0.72, -lr * 0.55), lr, color);
-                    fan(
-                        painter,
-                        h,
-                        &[
-                            h + Vec2::new(-lr * 1.42, -lr * 0.3),
-                            h + Vec2::new(lr * 1.42, -lr * 0.3),
-                            h + Vec2::new(0.0, lr * 1.65),
-                        ],
-                        color,
-                    );
-                }
-            }
-            SliderShape::Wave => {
-                let stroke = Stroke::new((s * 0.13).max(1.2), color);
-                let w_span = rect.width().max(s) * 0.78;
-                let pts: Vec<Pos2> = (0..=10)
-                    .map(|i| {
-                        let t = i as f32 / 10.0;
-                        let x = c.x - w_span * 0.5 + t * w_span;
-                        let y = c.y - (t * std::f32::consts::TAU * 1.5).sin() * (s * 0.16);
-                        Pos2::new(x, y)
-                    })
-                    .collect();
-                painter.add(egui::Shape::line(pts, stroke));
-            }
-            SliderShape::Star => {
-                let points: Vec<Pos2> = (0..10)
-                    .map(|i| {
-                        let a = -FRAC_PI_2 + i as f32 * PI / 5.0;
-                        let rad = if i % 2 == 0 { s * 0.42 } else { s * 0.18 };
-                        c + Vec2::new(a.cos() * rad, a.sin() * rad)
-                    })
-                    .collect();
-                fan(painter, c, &points, color);
-            }
-            SliderShape::Diamond => fan(
-                painter,
-                c,
-                &[
-                    c + Vec2::new(0.0, -s * 0.42),
-                    c + Vec2::new(s * 0.34, 0.0),
-                    c + Vec2::new(0.0, s * 0.42),
-                    c + Vec2::new(-s * 0.34, 0.0),
-                ],
-                color,
-            ),
-            SliderShape::Bolt => {
-                painter.add(Shape::convex_polygon(
-                    vec![
-                        c + Vec2::new(s * 0.12, -s * 0.44),
-                        c + Vec2::new(-s * 0.28, s * 0.04),
-                        c + Vec2::new(s * 0.06, s * 0.04),
-                    ],
-                    color,
-                    Stroke::NONE,
-                ));
-                painter.add(Shape::convex_polygon(
-                    vec![
-                        c + Vec2::new(-s * 0.06, -s * 0.04),
-                        c + Vec2::new(s * 0.28, -s * 0.04),
-                        c + Vec2::new(-s * 0.12, s * 0.44),
-                    ],
-                    color,
-                    Stroke::NONE,
-                ));
-            }
-            SliderShape::Circle => {
-                painter.circle_filled(c, r * 1.35, color);
-            }
-            SliderShape::Ring => {
-                painter.circle_stroke(c, r * 1.3, Stroke::new((s * 0.11).max(1.0), color));
-            }
-            SliderShape::Spark => {
-                let points: Vec<Pos2> = (0..8)
-                    .map(|i| {
-                        let a = -FRAC_PI_2 + i as f32 * PI / 4.0;
-                        let rad = if i % 2 == 0 { s * 0.44 } else { s * 0.12 };
-                        c + Vec2::new(a.cos() * rad, a.sin() * rad)
-                    })
-                    .collect();
-                fan(painter, c, &points, color);
-            }
-            SliderShape::Bubble => {
-                painter.circle_filled(c + Vec2::new(-s * 0.22, s * 0.08), r * 0.8, color);
-                painter.circle_filled(c + Vec2::new(s * 0.2, -s * 0.08), r * 1.1, color);
-            }
-            SliderShape::Flame => {
-                painter.circle_filled(c + Vec2::new(0.0, s * 0.14), r * 1.15, color);
-                fan(
-                    painter,
-                    c,
-                    &[
-                        c + Vec2::new(0.0, -s * 0.46),
-                        c + Vec2::new(r * 1.1, s * 0.22),
-                        c + Vec2::new(-r * 1.1, s * 0.22),
-                    ],
-                    color,
-                );
-            }
-            SliderShape::Leaf => fan(
-                painter,
-                c,
-                &[
-                    c + Vec2::new(-s * 0.38, s * 0.3),
-                    c + Vec2::new(-s * 0.12, -s * 0.36),
-                    c + Vec2::new(s * 0.38, -s * 0.3),
-                    c + Vec2::new(s * 0.12, s * 0.36),
-                ],
-                color,
-            ),
-            SliderShape::Crown => fan(
-                painter,
-                c,
-                &[
-                    c + Vec2::new(-s * 0.42, s * 0.24),
-                    c + Vec2::new(-s * 0.32, -s * 0.3),
-                    c + Vec2::new(-s * 0.1, s * 0.02),
-                    c + Vec2::new(0.0, -s * 0.4),
-                    c + Vec2::new(s * 0.1, s * 0.02),
-                    c + Vec2::new(s * 0.32, -s * 0.3),
-                    c + Vec2::new(s * 0.42, s * 0.24),
-                ],
-                color,
-            ),
         }
     }
 
@@ -8744,24 +8037,6 @@ fn tab_transition_state(sw: &TabSwitch, now: Instant) -> Option<(f32, f32)> {
     Some((ease, -dir * (1.0 - ease)))
 }
 
-/// Returns `(ease_0_to_1, outgoing_y_frac, incoming_y_frac)` while a pill lyric transition is active.
-fn lyric_transition_state(
-    started_at: Option<Instant>,
-    direction: f32,
-    now: Instant,
-) -> Option<(f32, f32, f32)> {
-    let start = started_at?;
-    let dur = Duration::from_millis(PILL_LYRIC_TRANSITION_MS).as_secs_f32();
-    let elapsed = now.saturating_duration_since(start).as_secs_f32();
-    if elapsed >= dur {
-        return None;
-    }
-    let t = (elapsed / dur).clamp(0.0, 1.0);
-    let ease = 1.0 - (1.0 - t).powi(3);
-    let dir = if direction < 0.0 { -1.0 } else { 1.0 };
-    Some((ease, -dir * ease, dir * (1.0 - ease)))
-}
-
 #[cfg(test)]
 fn progress_cell_count(bar_w: f32, scale: f32) -> usize {
     ((bar_w / (11.0 * scale)).ceil() as usize).max(1)
@@ -8852,35 +8127,6 @@ mod tests {
             "expected settle near target, got {pos}"
         );
         assert!(vel.abs() < 2.0);
-    }
-
-    #[test]
-    fn lyric_transition_fades_up_and_down_and_finishes() {
-        let t0 = Instant::now();
-        let (ease_up, out_up, in_up) =
-            lyric_transition_state(Some(t0), 1.0, t0 + Duration::from_millis(80))
-                .expect("active fade-up");
-        assert!(ease_up > 0.0 && ease_up < 1.0);
-        assert!(out_up < 0.0, "outgoing line moves up, got {out_up}");
-        assert!(in_up > 0.0, "incoming line enters from below, got {in_up}");
-
-        let (_, out_down, in_down) =
-            lyric_transition_state(Some(t0), -1.0, t0 + Duration::from_millis(80))
-                .expect("active fade-down");
-        assert!(out_down > 0.0, "outgoing line moves down, got {out_down}");
-        assert!(
-            in_down < 0.0,
-            "incoming line enters from above, got {in_down}"
-        );
-
-        assert!(
-            lyric_transition_state(
-                Some(t0),
-                1.0,
-                t0 + Duration::from_millis(PILL_LYRIC_TRANSITION_MS + 10)
-            )
-            .is_none()
-        );
     }
 
     #[test]
@@ -9014,7 +8260,7 @@ mod tests {
         let mut actual_mid = None;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let wrapped_galley = ui.painter().layout_job(make_aligned_job(
-                "Short line\nAnother longer wrapped lyric line",
+                "Short line\nAnother longer wrapped line",
                 FontId::proportional(13.0),
                 Color32::WHITE,
                 200.0,

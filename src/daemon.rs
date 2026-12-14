@@ -4,12 +4,11 @@ use std::process::{Child, Command, ExitCode};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, KaraokeLyricMode};
+use crate::config::Config;
 use crate::ipc::{
-    DaemonSnapshot, DaemonToUi, IpcLyricsData, IpcMediaTrack, UiToDaemon, read_msg, write_msg,
+    DaemonSnapshot, DaemonToUi, UiToDaemon, read_msg, write_msg,
 };
-use crate::lyrics::{self, LyricsData, LyricsRequest};
-use crate::platform::{self, FullscreenState, MediaTrack, PlatformEvent};
+use crate::platform::{self, FullscreenState, PlatformEvent};
 use crate::pomodoro::{PomodoroPhase, PomodoroTimer};
 use crate::state::{IslandState, NotificationItem};
 use crate::tray::{TrayAction, TrayController};
@@ -25,10 +24,6 @@ struct DaemonState {
     config: Config,
     state: IslandState,
     tray: Option<TrayController>,
-    media: Option<MediaTrack>,
-    lyrics: LyricsData,
-    lyrics_key: Option<(String, String)>,
-    lyrics_had_duration: bool,
     pomodoro: PomodoroTimer,
     fullscreen: FullscreenState,
     test_notif_seq: u32,
@@ -56,10 +51,6 @@ impl DaemonState {
             config,
             state,
             tray,
-            media: None,
-            lyrics: LyricsData::NotFound,
-            lyrics_key: None,
-            lyrics_had_duration: false,
             pomodoro,
             fullscreen: FullscreenState::default(),
             test_notif_seq: 0,
@@ -97,9 +88,6 @@ impl DaemonState {
             paused: self.state.paused,
             listener_status: self.state.listener_status.clone(),
             active_notification: self.state.active.clone(),
-            media: self.media.as_ref().map(IpcMediaTrack::from),
-            lyrics: IpcLyricsData::from(&self.lyrics),
-            lyrics_key: self.lyrics_key.clone(),
             fullscreen: self.fullscreen.clone(),
             open_settings,
             test_notification,
@@ -197,28 +185,6 @@ impl DaemonState {
         }
     }
 
-    fn request_lyrics_if_needed(&mut self, lyrics_req_tx: &mpsc::Sender<LyricsRequest>) {
-        if !self.config.show_lyrics {
-            return;
-        }
-        let Some(track) = &self.media else {
-            return;
-        };
-        let translate_lang = ((self.config.translate_lyrics
-            || self.config.karaoke_lyric_mode == KaraokeLyricMode::Translate)
-            && !self.config.lyric_translate_lang.trim().is_empty())
-        .then(|| self.config.lyric_translate_lang.clone());
-        let need_romaji = self.config.romaji_lyrics
-            || (self.config.karaoke_lyrics
-                && self.config.karaoke_lyric_mode == KaraokeLyricMode::Romaji);
-        let _ = lyrics_req_tx.send(LyricsRequest {
-            artist: track.artist.clone(),
-            title: track.title.clone(),
-            duration_secs: (track.duration_ms > 0).then_some(track.duration_ms / 1000),
-            translate_lang,
-            need_romaji,
-        });
-    }
 }
 
 pub fn run_daemon(demo_mode: bool) -> ExitCode {
@@ -277,14 +243,10 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
         });
 
     let (event_tx, event_rx) = mpsc::channel();
-    let (lyrics_req_tx, lyrics_req_rx) = mpsc::channel();
-    let (media_cmd_tx, media_cmd_rx) = mpsc::channel();
 
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     platform::spawn_listener(event_tx.clone(), wake.clone());
-    platform::spawn_media_listener(event_tx.clone(), media_cmd_rx, wake.clone());
     platform::spawn_fullscreen_watcher(event_tx.clone(), wake.clone());
-    lyrics::spawn_lyrics_worker(lyrics_req_rx, event_tx.clone(), wake.clone());
 
     let mut daemon = DaemonState::new(config, tray, demo_mode);
     daemon.sync_tray();
@@ -333,68 +295,14 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
                     daemon.state.set_fullscreen_active(fs);
                     daemon.send_to_ui(&DaemonToUi::Fullscreen(fs_state));
                 }
-                PlatformEvent::Media(track) => {
-                    let ipc_track = track.as_ref().map(IpcMediaTrack::from);
-                    daemon.media = track;
-                    if let Some((artist, title, has_dur)) = daemon
-                        .media
-                        .as_ref()
-                        .map(|t| (t.artist.clone(), t.title.clone(), t.duration_ms > 0))
-                    {
-                        let key = (artist, title);
-                        let key_changed = daemon.lyrics_key.as_ref() != Some(&key);
-                        let duration_arrived = !key_changed
-                            && has_dur
-                            && !daemon.lyrics_had_duration
-                            && matches!(daemon.lyrics, LyricsData::NotFound | LyricsData::Plain(_));
-                        if key_changed || duration_arrived {
-                            daemon.lyrics_key = Some(key);
-                            daemon.lyrics_had_duration = has_dur;
-                            daemon.lyrics = LyricsData::Loading;
-                            daemon.request_lyrics_if_needed(&lyrics_req_tx);
-                        }
-                    } else {
-                        daemon.lyrics_key = None;
-                        daemon.lyrics_had_duration = false;
-                        daemon.lyrics = LyricsData::NotFound;
-                    }
-                    daemon.send_to_ui(&DaemonToUi::Media(ipc_track));
-                }
-                PlatformEvent::LyricsLoaded {
-                    artist,
-                    title,
-                    lyrics,
-                } => {
-                    if daemon.lyrics_key.as_ref() == Some(&(artist.clone(), title.clone())) {
-                        daemon.lyrics = lyrics.clone();
-                        daemon.send_to_ui(&DaemonToUi::LyricsLoaded {
-                            artist,
-                            title,
-                            lyrics: IpcLyricsData::from(&lyrics),
-                        });
-                    }
-                }
                 PlatformEvent::SystemMetrics(_) => {}
             }
         }
 
         while let Ok(msg) = ui_msg_rx.try_recv() {
             match msg {
-                UiToDaemon::MediaCommand(cmd) => {
-                    let _ = media_cmd_tx.send(cmd);
-                }
-                UiToDaemon::LyricsRequest(req) => {
-                    let _ = lyrics_req_tx.send(req);
-                }
                 UiToDaemon::ConfigSaved(cfg) => {
                     let prev_autostart = daemon.config.start_with_os;
-                    let prev_lyric_opts = (
-                        daemon.config.show_lyrics,
-                        daemon.config.translate_lyrics,
-                        daemon.config.lyric_translate_lang.clone(),
-                        daemon.config.romaji_lyrics,
-                        daemon.config.karaoke_lyric_mode,
-                    );
                     daemon.config = cfg;
                     daemon
                         .state
@@ -412,21 +320,6 @@ pub fn run_daemon(demo_mode: bool) -> ExitCode {
                         daemon.config.collapse_timeout_secs,
                     ));
                     daemon.sync_tray();
-                    let new_lyric_opts = (
-                        daemon.config.show_lyrics,
-                        daemon.config.translate_lyrics,
-                        daemon.config.lyric_translate_lang.clone(),
-                        daemon.config.romaji_lyrics,
-                        daemon.config.karaoke_lyric_mode,
-                    );
-                    if new_lyric_opts != prev_lyric_opts && daemon.media.is_some() {
-                        if daemon.config.show_lyrics {
-                            daemon.lyrics = LyricsData::Loading;
-                            daemon.request_lyrics_if_needed(&lyrics_req_tx);
-                        } else {
-                            daemon.lyrics = LyricsData::NotFound;
-                        }
-                    }
                     if let Err(err) = daemon.config.save() {
                         eprintln!("Failed to save config from UI: {err}");
                     }

@@ -495,16 +495,11 @@ pub fn try_run_layered_direct(
 ) -> Result<(), String> {
     // Lite build: features that are switched off for good.
     let mut config = config;
-    config.show_lyrics = false;
     let wake_hwnd = Arc::new(AtomicIsize::new(0));
     let wake_ref = wake_hwnd.clone();
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || post_wake_to_hwnd(&wake_ref));
 
     let (event_tx, event_rx) = mpsc::channel();
-    // Lite build: the music/lyrics worker are not started. The receiving
-    // ends are dropped on purpose, so any send from the UI just fails silently.
-    let (lyrics_req_tx, _) = mpsc::channel();
-    let (media_cmd_tx, _) = mpsc::channel();
     let (sysmon_cmd_tx, sysmon_cmd_rx) = mpsc::channel();
 
     platform::spawn_listener(event_tx.clone(), wake.clone());
@@ -525,8 +520,6 @@ pub fn try_run_layered_direct(
         config.clone(),
         AppChannels {
             event_rx,
-            lyrics_req_tx,
-            media_cmd_tx,
             ui_ctrl_rx: None,
             daemon_tx: None,
             sysmon_cmd_tx: Some(sysmon_cmd_tx),

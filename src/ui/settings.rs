@@ -10,7 +10,7 @@ use egui::{
 use crate::battery::{format_remaining, read_battery};
 use crate::clock_light::{format_clock, is_valid_timezone};
 use crate::config::{
-    BackgroundMaterial, COMMON_TIMEZONES, Config, IdleDisplayMode, IdlePillIcon, SliderShape,
+    BackgroundMaterial, COMMON_TIMEZONES, Config, IdleDisplayMode, IdlePillIcon,
     TaskbarFormat,
     TaskbarPosition, TextAlign, ThemeMode,
 };
@@ -19,7 +19,6 @@ pub use crate::ui::icons::SETTINGS_WINDOW_TITLE;
 use crate::ui::icons::{
     IconKind, NeutralRamp, SP_1, SP_2, SP_3, SP_4, SP_6, SettingsTab, icon_button, paint_icon,
 };
-use crate::ui::paint_slider_shape;
 
 #[derive(Clone, Copy)]
 struct SettingsPalette {
@@ -1157,7 +1156,6 @@ fn render_display_tab(
     let mut changed = false;
     let pal = SettingsPalette::of(ui);
     let accent = config.accent_color;
-    let accent_col = pal.readable_accent(accent);
 
     settings_section(ui, "Placement & geometry", None, |ui| {
         setting_row(
@@ -1640,45 +1638,6 @@ fn render_display_tab(
                         }
                     }
                 });
-        });
-
-        setting_field_header(ui, "Media progress bar shape", "");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(SP_2, SP_2);
-            for shape in SliderShape::ALL {
-                let selected = config.slider_shape == shape;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(82.0, 26.0), Sense::click());
-                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                let fill = if selected {
-                    accent_col
-                } else if resp.hovered() {
-                    pal.widget_hovered
-                } else {
-                    pal.subcard_bg
-                };
-                let fg = if selected {
-                    pal.contrast_on(accent_col)
-                } else {
-                    pal.muted
-                };
-                ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-                let preview = Rect::from_center_size(
-                    Pos2::new(rect.left() + 14.0, rect.center().y),
-                    Vec2::splat(13.0),
-                );
-                paint_slider_shape(ui.painter(), preview, shape, fg);
-                ui.painter().text(
-                    Pos2::new(rect.left() + 26.0, rect.center().y),
-                    Align2::LEFT_CENTER,
-                    shape.label(),
-                    FontId::proportional(10.5),
-                    fg,
-                );
-                if resp.clicked() && !selected {
-                    config.slider_shape = shape;
-                    changed = true;
-                }
-            }
         });
     });
 

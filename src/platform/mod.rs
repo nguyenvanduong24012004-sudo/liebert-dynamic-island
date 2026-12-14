@@ -1,45 +1,11 @@
 use std::sync::{Arc, mpsc};
-use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lyrics::LyricsData;
 use crate::state::{ListenerStatus, NotificationItem};
 
 pub mod light;
 pub use light::*;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum RepeatMode {
-    #[default]
-    Off,
-    All,
-    One,
-}
-
-impl RepeatMode {
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AlbumArt {
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-    pub dominant_rgb: Option<[u8; 3]>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaTrack {
-    pub title: String,
-    pub artist: String,
-    pub is_playing: bool,
-    pub position_ms: u64,
-    pub duration_ms: u64,
-    pub shuffle: bool,
-    pub repeat: RepeatMode,
-    pub album_art: Option<Arc<AlbumArt>>,
-    pub updated_at: Instant,
-}
 
 pub const NOTIF_ICON_SIZE: u32 = 28;
 
@@ -108,88 +74,6 @@ pub fn decode_raw_notification_image(
         image::imageops::FilterType::Triangle,
     );
     Some(resized.into_raw())
-}
-
-pub fn decode_album_art(bytes: &[u8]) -> Option<Arc<AlbumArt>> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    // Cover URLs are commonly 1280–1500 px (YouTube Music maxres, Apple Music, Tidal), so
-    // rejecting them here made Linux covers disappear. Keep the old decode ceiling; the RAM
-    // saving comes from the 128×128 output, not from refusing valid sources.
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
-    limits.max_alloc = Some(16 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
-    let resized = img.resize(128, 128, image::imageops::FilterType::Triangle);
-    drop(img);
-    let rgba_img = resized.into_rgba8();
-    let width = rgba_img.width() as usize;
-    let height = rgba_img.height() as usize;
-    let rgba = rgba_img.into_raw();
-    let dominant_rgb = extract_dominant_accent(&rgba);
-    Some(Arc::new(AlbumArt {
-        width,
-        height,
-        rgba,
-        dominant_rgb,
-    }))
-}
-
-pub fn extract_dominant_accent(rgba: &[u8]) -> Option<[u8; 3]> {
-    let mut sum_r = 0.0f64;
-    let mut sum_g = 0.0f64;
-    let mut sum_b = 0.0f64;
-    let mut weight_sum = 0.0f64;
-
-    for &[r, g, b, a] in rgba.as_chunks::<4>().0.iter().step_by(4) {
-        if a < 180 {
-            continue;
-        }
-        let max_c = r.max(g).max(b);
-        let min_c = r.min(g).min(b);
-        if max_c < 45 {
-            continue;
-        }
-        let sat = (max_c - min_c) as f64 / max_c as f64;
-        if sat < 0.22 {
-            continue;
-        }
-        let w = sat * (max_c as f64 / 255.0);
-        sum_r += r as f64 * w;
-        sum_g += g as f64 * w;
-        sum_b += b as f64 * w;
-        weight_sum += w;
-    }
-
-    if weight_sum <= 0.0 {
-        return None;
-    }
-
-    let mut r = sum_r / weight_sum;
-    let mut g = sum_g / weight_sum;
-    let mut b = sum_b / weight_sum;
-    let peak = r.max(g).max(b);
-    if peak > 0.0 && peak < 180.0 {
-        let boost = 180.0 / peak;
-        r = (r * boost).min(255.0);
-        g = (g * boost).min(255.0);
-        b = (b * boost).min(255.0);
-    }
-
-    Some([r.round() as u8, g.round() as u8, b.round() as u8])
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MediaCommand {
-    TogglePlayPause,
-    Next,
-    Previous,
-    SetShuffle(bool),
-    SetRepeat(RepeatMode),
-    SeekMs(u64),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,13 +356,7 @@ pub enum PlatformEvent {
     Notification(NotificationItem),
     Removed(String),
     Status(ListenerStatus),
-    Media(Option<MediaTrack>),
     Fullscreen(FullscreenState),
-    LyricsLoaded {
-        artist: String,
-        title: String,
-        lyrics: LyricsData,
-    },
     #[cfg_attr(not(windows), allow(dead_code))]
     SystemMetrics(crate::sysmon::SystemMetrics),
 }
@@ -549,21 +427,6 @@ pub fn spawn_listener(tx: mpsc::Sender<PlatformEvent>, on_wake: Arc<dyn Fn() + S
         )));
         on_wake();
     }
-}
-
-pub fn spawn_media_listener(
-    tx: mpsc::Sender<PlatformEvent>,
-    cmd_rx: mpsc::Receiver<MediaCommand>,
-    on_wake: Arc<dyn Fn() + Send + Sync>,
-) {
-    #[cfg(windows)]
-    windows::spawn_media_listener(tx, cmd_rx, on_wake);
-
-    #[cfg(target_os = "linux")]
-    linux::spawn_media_listener(tx, cmd_rx, on_wake);
-
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let _ = (tx, cmd_rx, on_wake);
 }
 
 pub fn spawn_fullscreen_watcher(
@@ -803,22 +666,6 @@ pub fn is_foreground_fullscreen() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn extract_dominant_accent_picks_vibrant_color_and_skips_grayscale() {
-        let mut rgba = Vec::new();
-        for _ in 0..80 {
-            rgba.extend_from_slice(&[250, 250, 250, 255]);
-        }
-        for _ in 0..20 {
-            rgba.extend_from_slice(&[215, 70, 78, 255]);
-        }
-        let accent = extract_dominant_accent(&rgba).expect("red accent");
-        assert!(accent[0] > 180 && accent[1] < 110 && accent[2] < 120);
-
-        let gray = [180, 180, 180, 255].repeat(32);
-        assert_eq!(extract_dominant_accent(&gray), None);
-    }
 
     #[test]
     fn fullscreen_exclusions_and_game_detection_behave_accurately() {

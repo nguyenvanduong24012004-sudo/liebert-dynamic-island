@@ -1,123 +1,11 @@
 use std::io::Write;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::lyrics::{LyricLine, LyricsData, LyricsRequest, PlainLyricLine};
-use crate::platform::{AlbumArt, FullscreenState, MediaCommand, MediaTrack, RepeatMode};
+use crate::platform::FullscreenState;
 use crate::state::{ListenerStatus, NotificationItem};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IpcAlbumArt {
-    pub width: usize,
-    pub height: usize,
-    pub rgba: Vec<u8>,
-    pub dominant_rgb: Option<[u8; 3]>,
-}
-
-impl From<&AlbumArt> for IpcAlbumArt {
-    fn from(art: &AlbumArt) -> Self {
-        Self {
-            width: art.width,
-            height: art.height,
-            rgba: art.rgba.clone(),
-            dominant_rgb: art.dominant_rgb,
-        }
-    }
-}
-
-impl From<IpcAlbumArt> for AlbumArt {
-    fn from(art: IpcAlbumArt) -> Self {
-        Self {
-            width: art.width,
-            height: art.height,
-            rgba: art.rgba,
-            dominant_rgb: art.dominant_rgb,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IpcMediaTrack {
-    pub title: String,
-    pub artist: String,
-    pub is_playing: bool,
-    pub position_ms: u64,
-    pub duration_ms: u64,
-    pub shuffle: bool,
-    pub repeat: RepeatMode,
-    pub album_art: Option<IpcAlbumArt>,
-    pub elapsed_ms: u64,
-}
-
-impl From<&MediaTrack> for IpcMediaTrack {
-    fn from(track: &MediaTrack) -> Self {
-        Self {
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-            is_playing: track.is_playing,
-            position_ms: track.position_ms,
-            duration_ms: track.duration_ms,
-            shuffle: track.shuffle,
-            repeat: track.repeat,
-            album_art: track.album_art.as_deref().map(IpcAlbumArt::from),
-            elapsed_ms: track.updated_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
-        }
-    }
-}
-
-impl From<IpcMediaTrack> for MediaTrack {
-    fn from(track: IpcMediaTrack) -> Self {
-        let now = Instant::now();
-        let updated_at = now
-            .checked_sub(Duration::from_millis(track.elapsed_ms))
-            .unwrap_or(now);
-        Self {
-            title: track.title,
-            artist: track.artist,
-            is_playing: track.is_playing,
-            position_ms: track.position_ms,
-            duration_ms: track.duration_ms,
-            shuffle: track.shuffle,
-            repeat: track.repeat,
-            album_art: track.album_art.map(|a| Arc::new(AlbumArt::from(a))),
-            updated_at,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum IpcLyricsData {
-    Loading,
-    Synced(Vec<LyricLine>),
-    Plain(Vec<PlainLyricLine>),
-    NotFound,
-}
-
-impl From<&LyricsData> for IpcLyricsData {
-    fn from(data: &LyricsData) -> Self {
-        match data {
-            LyricsData::Loading => Self::Loading,
-            LyricsData::Synced(lines) => Self::Synced(lines.to_vec()),
-            LyricsData::Plain(lines) => Self::Plain(lines.to_vec()),
-            LyricsData::NotFound => Self::NotFound,
-        }
-    }
-}
-
-impl From<IpcLyricsData> for LyricsData {
-    fn from(data: IpcLyricsData) -> Self {
-        match data {
-            IpcLyricsData::Loading => Self::Loading,
-            IpcLyricsData::Synced(lines) => Self::Synced(Arc::from(lines)),
-            IpcLyricsData::Plain(lines) => Self::Plain(Arc::from(lines)),
-            IpcLyricsData::NotFound => Self::NotFound,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonSnapshot {
@@ -125,9 +13,6 @@ pub struct DaemonSnapshot {
     pub paused: bool,
     pub listener_status: ListenerStatus,
     pub active_notification: Option<NotificationItem>,
-    pub media: Option<IpcMediaTrack>,
-    pub lyrics: IpcLyricsData,
-    pub lyrics_key: Option<(String, String)>,
     pub fullscreen: FullscreenState,
     pub open_settings: bool,
     pub test_notification: bool,
@@ -140,13 +25,7 @@ pub enum DaemonToUi {
     Notification(NotificationItem),
     Removed(String),
     Status(ListenerStatus),
-    Media(Option<IpcMediaTrack>),
     Fullscreen(FullscreenState),
-    LyricsLoaded {
-        artist: String,
-        title: String,
-        lyrics: IpcLyricsData,
-    },
     ConfigUpdated(Config),
     SetPaused(bool),
     OpenSettings,
@@ -157,8 +36,6 @@ pub enum DaemonToUi {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UiToDaemon {
-    MediaCommand(MediaCommand),
-    LyricsRequest(LyricsRequest),
     ConfigSaved(Config),
     DismissNotification,
     TogglePause,
@@ -196,9 +73,6 @@ mod tests {
                 icon_rgba: None,
                 timestamp: 42,
             }),
-            media: None,
-            lyrics: IpcLyricsData::NotFound,
-            lyrics_key: None,
             fullscreen: FullscreenState::default(),
             open_settings: true,
             test_notification: false,
@@ -210,7 +84,7 @@ mod tests {
         let decoded: DaemonToUi = read_msg(&line).expect("deserialize snapshot");
         assert_eq!(decoded, msg);
 
-        let cmd = UiToDaemon::MediaCommand(MediaCommand::TogglePlayPause);
+        let cmd = UiToDaemon::TogglePause;
         let mut cmd_buf = Vec::new();
         write_msg(&mut cmd_buf, &cmd).expect("serialize cmd");
         let cmd_line = String::from_utf8(cmd_buf).expect("utf8");

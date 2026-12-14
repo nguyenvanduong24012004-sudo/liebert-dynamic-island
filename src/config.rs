@@ -113,33 +113,6 @@ impl IdlePillIcon {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub enum LyricLayout {
-    #[default]
-    Default,
-    Mirrored,
-    StackedHero,
-    CenteredStage,
-    CinemaWide,
-    MinimalFocus,
-    VinylDeck,
-    CompactCard,
-}
-
-impl LyricLayout {
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub enum KaraokeLyricMode {
-    #[default]
-    Original,
-    Romaji,
-    Translate,
-}
-
-impl KaraokeLyricMode {
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum TextAlign {
     #[default]
     Left,
@@ -215,69 +188,6 @@ impl TaskbarPosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub enum SliderShape {
-    #[default]
-    Pixel,
-    Google,
-    Heart,
-    Comet,
-    Hearts,
-    Wave,
-    Star,
-    Diamond,
-    Bolt,
-    Circle,
-    Ring,
-    Spark,
-    Bubble,
-    Flame,
-    Leaf,
-    Crown,
-}
-
-impl SliderShape {
-    pub const ALL: [Self; 16] = [
-        Self::Pixel,
-        Self::Google,
-        Self::Heart,
-        Self::Comet,
-        Self::Hearts,
-        Self::Wave,
-        Self::Star,
-        Self::Diamond,
-        Self::Bolt,
-        Self::Circle,
-        Self::Ring,
-        Self::Spark,
-        Self::Bubble,
-        Self::Flame,
-        Self::Leaf,
-        Self::Crown,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Pixel => "Pixel",
-            Self::Google => "Google",
-            Self::Heart => "Heart",
-            Self::Comet => "Comet",
-            Self::Hearts => "Hearts",
-            Self::Wave => "Wave",
-            Self::Star => "Star",
-            Self::Diamond => "Diamond",
-            Self::Bolt => "Bolt",
-            Self::Circle => "Circle",
-            Self::Ring => "Ring",
-            Self::Spark => "Spark",
-            Self::Bubble => "Bubble",
-            Self::Flame => "Flame",
-            Self::Leaf => "Leaf",
-            Self::Crown => "Crown",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -319,24 +229,6 @@ pub struct Config {
     pub text_align: TextAlign,
     pub show_notifications: bool,
     pub notification_sound: bool,
-    pub show_lyrics: bool,
-    pub lyric_layout: LyricLayout,
-    pub lyrics_black_background: bool,
-    #[serde(alias = "compact_lyrics_album_background")]
-    pub expanded_lyrics_album_background: bool,
-    pub lyrics_album_blur: u8,
-    pub lyrics_album_dim: u8,
-    pub pill_album_cover_color: bool,
-    pub dynamic_album_color: bool,
-    pub show_pill_translation: bool,
-    pub slider_shape: SliderShape,
-    pub karaoke_lyrics: bool,
-    pub karaoke_lyric_mode: KaraokeLyricMode,
-    pub karaoke_animation: KaraokeAnimation,
-    pub romaji_lyrics: bool,
-    pub translate_lyrics: bool,
-    pub lyric_translate_lang: String,
-    pub lyric_offset_ms: i64,
     pub show_pomodoro: bool,
     pub show_battery: bool,
     pub start_with_os: bool,
@@ -396,23 +288,6 @@ impl Default for Config {
             text_align: TextAlign::Left,
             show_notifications: true,
             notification_sound: true,
-            show_lyrics: true,
-            lyric_layout: LyricLayout::Default,
-            lyrics_black_background: false,
-            expanded_lyrics_album_background: false,
-            lyrics_album_blur: 16,
-            lyrics_album_dim: 48,
-            pill_album_cover_color: false,
-            dynamic_album_color: true,
-            show_pill_translation: true,
-            slider_shape: SliderShape::Pixel,
-            karaoke_lyrics: true,
-            karaoke_lyric_mode: KaraokeLyricMode::Original,
-            karaoke_animation: KaraokeAnimation::Classic,
-            romaji_lyrics: true,
-            translate_lyrics: true,
-            lyric_translate_lang: "id".to_owned(),
-            lyric_offset_ms: 0,
             show_pomodoro: true,
             show_battery: true,
             start_with_os: false,
@@ -475,24 +350,6 @@ pub struct CustomTheme {
     pub bg_color: [u8; 4],
     pub accent_color: [u8; 3],
     pub text_color: [u8; 3],
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub enum KaraokeAnimation {
-    #[default]
-    Classic,
-    NeonPulse,
-    Rainbow,
-    Bounce,
-    Wave,
-    Shake,
-    Fire,
-    Ice,
-    Gold,
-    Ghost,
-}
-
-impl KaraokeAnimation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -958,29 +815,16 @@ impl Config {
 
     pub fn load() -> Self {
         let Some(path) = Self::path() else {
-            return Self::default().lite();
+            return Self::default();
         };
         let Ok(raw) = fs::read_to_string(path) else {
-            return Self::default().lite();
+            return Self::default();
         };
         Self::from_toml_str(&raw)
     }
 
-    /// Lite build: features that are switched off for good, whatever the config file says.
-    fn lite(mut self) -> Self {
-        self.show_lyrics = false;
-        self
-    }
-
     pub fn from_toml_str(raw: &str) -> Self {
         let mut cfg: Self = toml::from_str(raw).unwrap_or_default();
-        // The old combined toggle enabled both effects; keep that meaning for existing configs.
-        if !raw.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("pill_album_cover_color") && line.contains('=')
-        }) {
-            cfg.pill_album_cover_color = cfg.expanded_lyrics_album_background;
-        }
         cfg.scale = cfg.scale.clamp(0.75, 1.5);
         cfg.idle_width = cfg.idle_width.clamp(110.0, 240.0);
         cfg.expanded_width = cfg.expanded_width.clamp(320.0, 520.0);
@@ -990,15 +834,12 @@ impl Config {
         cfg.tab_switch_delay_ms = cfg.tab_switch_delay_ms.min(600);
         cfg.auto_hide_delay_secs = cfg.auto_hide_delay_secs.clamp(0, 60);
         cfg.corner_radius = cfg.corner_radius.clamp(8, 28);
-        cfg.lyrics_album_blur = cfg.lyrics_album_blur.min(40);
-        cfg.lyrics_album_dim = cfg.lyrics_album_dim.min(85);
         cfg.fullscreen_excluded_apps = cfg
             .fullscreen_excluded_apps
             .into_iter()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .collect();
-        cfg.lyric_offset_ms = cfg.lyric_offset_ms.clamp(-5000, 5000);
         cfg.pomodoro_focus_mins = cfg.pomodoro_focus_mins.clamp(1, 120);
         cfg.pomodoro_short_break_mins = cfg.pomodoro_short_break_mins.clamp(1, 60);
         cfg.pomodoro_long_break_mins = cfg.pomodoro_long_break_mins.clamp(1, 90);
@@ -1009,7 +850,7 @@ impl Config {
             .battery_critical_pct
             .clamp(3, 30)
             .min(cfg.battery_warn_pct);
-        cfg.lite()
+        cfg
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -1095,18 +936,6 @@ mod tests {
         assert_eq!(parsed.background_material, BackgroundMaterial::Solid);
         assert_eq!(parsed.text_align, TextAlign::Left);
         assert_eq!(parsed.bg_color, Config::default().bg_color);
-    }
-
-    #[test]
-    fn album_cover_toggles_migrate_independently() {
-        let legacy = "expanded_lyrics_album_background = true\n";
-        let parsed = Config::from_toml_str(legacy);
-        assert!(parsed.expanded_lyrics_album_background && parsed.pill_album_cover_color);
-
-        let split = "expanded_lyrics_album_background = true\npill_album_cover_color = false\n";
-        let parsed = Config::from_toml_str(split);
-        assert!(parsed.expanded_lyrics_album_background);
-        assert!(!parsed.pill_album_cover_color);
     }
 
     #[test]

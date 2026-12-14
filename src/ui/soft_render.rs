@@ -85,7 +85,7 @@ impl SoftTexture {
             return self.pixels.texel(iy * self.width + ix);
         }
 
-        // Fast path for 1D vertical textures (e.g. `music_bg_grad` 1xN gradient).
+        // Fast path for 1D vertical textures (e.g. a 1xN gradient).
         if self.width == 1 {
             let fy = v * self.height as f32 - 0.5;
             let y0 = fy.floor() as isize;
@@ -635,7 +635,7 @@ fn rasterize_aa_quad(
         return;
     };
 
-    // Fast path for 1D vertical textures (e.g. `music_bg_grad`): sample once per scanline.
+    // Fast path for 1D vertical textures (e.g. a 1xN gradient): sample once per scanline.
     if tex.width == 1 {
         for py in py0..py1 {
             let tc = tex.sample(0.5, v);
@@ -671,7 +671,7 @@ fn rasterize_aa_quad(
         return;
     }
 
-    // Row-hoisted 2D sampling for ClampToEdge linear textures (font atlas, album art).
+    // Row-hoisted 2D sampling for ClampToEdge linear textures (font atlas).
     if tex.options.wrap_mode == TextureWrapMode::ClampToEdge
         && !(tex.options.magnification == TextureFilter::Nearest
             && tex.options.minification == TextureFilter::Nearest)
