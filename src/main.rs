@@ -7,7 +7,6 @@ mod config;
 mod controls;
 mod daemon;
 mod ipc;
-#[cfg(target_os = "linux")]
 mod platform;
 mod pomodoro;
 mod sound;

@@ -1116,7 +1116,7 @@ mod windows_ctrl {
     use super::*;
     use std::ffi::c_void;
     use std::os::windows::process::CommandExt;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Command, Stdio};
     use windows::Devices::Radios::{Radio, RadioKind, RadioState};
     use windows::Win32::Devices::Bluetooth::{
         BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS, BLUETOOTH_SERVICE_DISABLE,

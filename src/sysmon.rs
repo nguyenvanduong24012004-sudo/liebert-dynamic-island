@@ -483,7 +483,7 @@ mod imp {
     use windows::core::w;
 
     use super::{
-        GpuSample, SystemMetrics, cached_privacy, compute_cpu_delta, detect_privacy_activity,
+        GpuSample, SystemMetrics, compute_cpu_delta,
         parse_nvidia_smi_csv,
     };
     use crate::battery::read_battery;
@@ -1062,7 +1062,7 @@ mod imp {
             }
         }
 
-        pub fn sample(&mut self, collect_disk: bool, collect_net: bool) -> SystemMetrics {
+        pub fn sample(&mut self, collect_disk: bool, _collect_net: bool) -> SystemMetrics {
             let cpu_pct = if let Some(curr) = read_cpu_times() {
                 let pct = self
                     .prev_cpu
